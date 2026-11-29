@@ -2,8 +2,8 @@
 
 Express API behind the [Ordrino](https://github.com/Laraib2004/orderman) Android POS app. It does what the phone must never do itself:
 
-1. **Holds tenant secrets.** Each restaurant's Stripe key and A-Cube password live encrypted in `restaurant_secrets/{id}`, which the app can never read.
-2. **Takes card payments** through Stripe Terminal (Tap to Pay).
+1. **Holds tenant secrets.** Each restaurant's Stripe account id and A-Cube password live in `restaurant_secrets/{id}`, which the app can never read.
+2. **Takes card payments** through Stripe Terminal (Tap to Pay) and **Stripe Connect**: Ordrino holds one platform key, every restaurant connects its own Stripe account on a Stripe-hosted page and gets paid directly.
 3. **Fiscalizes** every sale through **A-Cube** (Italian electronic receipts) and serves the receipt PDF behind a public URL for the customer's QR code.
 
 VAT is set **by hand** on each menu item (default: the restaurant's `default_vat_rate`, else 10%). Stripe Tax and Stripe Invoicing are optional paid extras, used only for restaurants with `tax_mode: "stripe"`.
@@ -23,6 +23,8 @@ src/
   routes/payments.js          /connection_token, /create_payment_intent, /capture_payment_intent, /cash_payment
   routes/receipts.js          /void_receipt, GET /public/receipt/:uuid
   routes/products.js          /create-update-product (tax_mode "stripe" only)
+  routes/connect.js           Stripe Connect onboarding: /connect/onboarding, /connect/status, /connect/refresh, /connect/done
+  routes/staff.js             managers add / remove their own staff: GET/POST /staff, DELETE /staff/:uid
   services/restaurants.js     public settings + decrypted secrets per restaurant, menu VAT rates
   services/acube.js           A-Cube login cache, issue / void / fetch receipts
   services/stripe.js          per-tenant Stripe client, payments, optional Stripe Tax invoices
@@ -30,12 +32,14 @@ src/
   lib/crypto.js               AES-256-GCM for secrets (reads old AES-CBC values too)
   lib/validate.js             request validation (amounts are integer cents)
   lib/errors.js               HttpError: messages safe to show to staff
+  lib/signedToken.js          short-lived signed links (Stripe onboarding refresh)
 firebase/
   firestore.rules             Firestore security rules (tenant isolation, roles)
   rules.test.js               rules tests, run against the Firestore emulator
 scripts/
   encrypt-secret.js           encrypt a Stripe key / A-Cube password for restaurant_secrets
   migrate-secrets.js          one-off: move secrets out of restaurants/{id}, index old receipts
+  onboard-restaurant.js       add a new restaurant (client) and its manager in one step
 test/                         API and unit tests (node:test)
 ```
 
@@ -44,7 +48,7 @@ test/                         API and unit tests (node:test)
 ## Security model
 
 - **Every app route needs a Firebase ID token** (`Authorization: Bearer <token>`). The restaurant and role come from `users/{uid}`, never from the request body; an old-style `restaurant_id` in the body must match or the request is refused (403). Disabled or deleted staff accounts stop working at once (`checkRevoked`).
-- **Roles:** payments, connection tokens and storno need `admin` or `waiter`; product sync needs `admin`.
+- **Roles:** payments, connection tokens and storno need `admin` or `waiter`; product sync, Stripe onboarding and staff management need `admin`. Managers can only add waiter / kitchen / bar accounts to their own restaurant; removing someone disables the login and revokes its tokens.
 - **Storno** only works on receipts issued by the caller's restaurant (`fiscal_receipts/{uuid}.restaurant_id`).
 - **The QR URL** comes from `PUBLIC_BASE_URL`, never from the client.
 - **Input validation:** amounts are whole cents (card payments €0.50 to €10,000), at most 200 items per receipt, receipt ids must be UUIDs.
@@ -61,6 +65,8 @@ test/                         API and unit tests (node:test)
 | `FIREBASE_SERVICE_ACCOUNT` | yes* | the service-account JSON on one line (Render) |
 | `FIREBASE_SERVICE_ACCOUNT_FILE` | yes* | or a path to the key file (local development) |
 | `ENCRYPTION_KEY` | yes | 64 hex characters; boot fails otherwise |
+| `STRIPE_SECRET_KEY` | for card payments | Ordrino's Stripe **platform** key (Stripe Connect enabled) |
+| `PLATFORM_FEE_BPS` | no | Ordrino's fee per card payment in basis points (100 = 1%), default 0 |
 | `PUBLIC_BASE_URL` | in production | base URL printed in receipt QR codes, e.g. `https://ordrino-backend.onrender.com` |
 | `NODE_ENV` | no | `production` uses the live A-Cube login host |
 | `ACUBE_API_URL` | no | defaults to the A-Cube sandbox; set `https://api.acubeapi.com` when going live |
@@ -96,6 +102,10 @@ All app routes take JSON and need the `Authorization` header. Amounts are cents.
 | `POST /cash_payment` | `{ items, tip_amount_cents }` | `{ success, invoice_id, hosted_invoice_url, fiscal_receipt, fiscal_error? }` |
 | `POST /void_receipt` | `{ receipt_uuid }` | `{ success, original_uuid, void_uuid, status }` |
 | `POST /create-update-product` | `{ create, prod_id, itemName, unit_amount, description, tax_code }` | `{ prodId, synced }` |
+| `POST /terminal_location` | – | `{ location_id }` (created once from the address) |
+| `POST /connect/onboarding` | – | `{ url }` Stripe-hosted onboarding page (admin) |
+| `GET /connect/status` | – | `{ connected, charges_enabled, details_submitted }` (admin) |
+| `GET /staff`, `POST /staff`, `DELETE /staff/:uid` | `{ name, email, password, role }` | staff of the caller's restaurant (admin) |
 | `GET /public/receipt/:uuid` | – | the receipt PDF (public) |
 | `GET /health` | – | `{ ok: true }` |
 
@@ -108,15 +118,30 @@ Once a card capture succeeds the route always answers `200`: if the receipt fail
 ## Firestore data used by the backend
 
 ```
-restaurants/{id}            name, address, city, province, country, vat_number, recipient_code,
+restaurants/{id}            name, address, postal_code, city, province, country, vat_number, recipient_code,
                             api_domain, default_vat_rate ("10"), tax_mode ("manual" | "stripe")
-restaurant_secrets/{id}     stripe_secret_key (encrypted), acube_email, acube_password (encrypted)
+restaurant_secrets/{id}     stripe_account_id, stripe_location_id (Stripe Connect),
+                            stripe_secret_key (legacy, encrypted), acube_email, acube_password (encrypted)
 restaurants/{id}/menuItems  ..., vatRate ("4" | "5" | "10" | "22")
 users/{uid}                 role, restaurantId, name
 fiscal_receipts/{uuid}      restaurant_id, created_at   (written by the backend)
 ```
 
-To add a secret: `node scripts/encrypt-secret.js "sk_live_..."` and store the output in `restaurant_secrets/{id}`.
+---
+
+## Adding a new restaurant (client)
+
+```bash
+node scripts/onboard-restaurant.js --name "Trattoria da Anna" --manager-email anna@example.it   --manager-name Anna --address "Via Roma 1" --postal-code 39100 --city Bolzano --province BZ   --vat IT01234567890 [--acube-email x --acube-password y] --apply
+```
+
+It prints a link for the manager to choose a password. The manager then signs in to the app and:
+1. **Restaurant details -> Set up card payments**: Stripe's own page, about 10 minutes with ID and IBAN. Payments go straight to the restaurant's Stripe account (plus your optional `PLATFORM_FEE_BPS`).
+2. **Set up tables**, **Menu** (with VAT per dish) and **Staff** (logins for waiters, kitchen and bar).
+
+Shared by all restaurants: the app, this backend, the Firebase project and your Stripe platform account. Per restaurant: its own Stripe connected account and its own fiscal registration (A-Cube, under its own VAT number).
+
+Restaurants that still use their own Stripe key keep working; they can switch by removing `stripe_secret_key` from `restaurant_secrets/{id}` and running the card payment setup in the app.
 
 **Stripe Tax mode** (`tax_mode: "stripe"`) additionally needs Stripe Tax enabled, a product named `Tip`, and every menu item as an active Stripe product with the same name.
 

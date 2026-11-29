@@ -8,12 +8,22 @@ function fakeDb(initial = {}) {
 			const data = docs.get(path);
 			return { exists: data !== undefined, data: () => data, get: (f) => data && data[f] };
 		},
-		async set(data) { docs.set(path, { ...data }); },
+		async set(data, opts) { docs.set(path, opts && opts.merge ? { ...(docs.get(path) || {}), ...data } : { ...data }); },
+		async delete() { docs.delete(path); },
 	});
-	return {
-		docs,
-		collection: (name) => ({ doc: (id) => docRef(`${name}/${id}`) }),
-	};
+	// Top-level collections only; enough for users.where('restaurantId', '==', id)
+	const collection = (name) => ({
+		doc: (id) => docRef(`${name}/${id}`),
+		where: (field, op, value) => ({
+			async get() {
+				const matches = [...docs.entries()]
+					.filter(([p, d]) => p.split('/').length === 2 && p.startsWith(`${name}/`) && d[field] === value)
+					.map(([p, d]) => ({ id: p.split('/')[1], data: () => d, get: (f) => d[f] }));
+				return { docs: matches };
+			},
+		}),
+	});
+	return { docs, collection };
 }
 
 const fakeAdmin = { firestore: { FieldValue: { serverTimestamp: () => 'now' } } };

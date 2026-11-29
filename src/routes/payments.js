@@ -23,6 +23,14 @@ function paymentRoutes({ restaurants, stripe, acube, publicBaseUrlOf, requireSta
 		res.json({ secret: await stripe.connectionToken(restaurant) });
 	});
 
+	// Tap to Pay connects to the restaurant's Terminal location, created on first use
+	router.post('/terminal_location', async (req, res) => {
+		const restaurant = await restaurants.load(req.staff.restaurantId);
+		const locationId = await stripe.terminalLocation(restaurant,
+			(id) => restaurants.saveSecrets(restaurant.id, { stripe_location_id: id }));
+		res.json({ location_id: locationId });
+	});
+
 	router.post('/create_payment_intent', async (req, res) => {
 		// Stripe's minimum card charge in euro is 50 cents
 		const amount = validate.cents(req.body.amount, 'amount', { min: 50 });

@@ -14,6 +14,10 @@ function loadConfig(env = process.env) {
 			? 'https://common.api.acubeapi.com/login'
 			: 'https://common-sandbox.api.acubeapi.com/login'),
 		encryptionKey: env.ENCRYPTION_KEY,
+		// Ordrino's own Stripe platform key (Stripe Connect); restaurants never hand over keys
+		stripePlatformKey: env.STRIPE_SECRET_KEY || null,
+		// Optional platform fee on card payments, in basis points (100 = 1%)
+		platformFeeBps: Math.max(0, Number(env.PLATFORM_FEE_BPS) || 0),
 		// The service-account JSON itself (Render), or a path to the key file (local development)
 		firebaseServiceAccount: env.FIREBASE_SERVICE_ACCOUNT,
 		firebaseServiceAccountFile: env.FIREBASE_SERVICE_ACCOUNT_FILE,

@@ -42,7 +42,12 @@ function createAuthMiddleware({ auth, db, now = () => Date.now() }) {
 		next();
 	}
 
-	return { requireStaff };
+	// Forget a cached profile, e.g. right after a staff member was removed
+	function forget(uid) {
+		profiles.delete(uid);
+	}
+
+	return { requireStaff, forget };
 }
 
 function requireRole(...roles) {

@@ -1,8 +1,13 @@
 // Stripe, per restaurant: each tenant charges into its own Stripe account.
 //
+// Preferred: Stripe Connect. The platform (Ordrino) holds one secret key and acts on each
+// restaurant's connected Standard account ("direct charges"), so restaurants never hand over
+// keys and keep their own Stripe dashboard for refunds and payouts. Restaurants that still
+// have their own stored secret key keep working the old way.
+//
 // Card payments only need Stripe Terminal (PaymentIntents). Stripe Invoices with automatic
 // tax are optional and only used for restaurants with tax_mode: "stripe" (see tax.js).
-const { HttpError } = require('../lib/errors');
+const { HttpError, notConfigured } = require('../lib/errors');
 const { normalizeVatCode, manualVatCode } = require('./tax');
 
 const ANONYMOUS_CUSTOMER_EMAIL = 'anonymous@ordrino.local';
@@ -13,62 +18,123 @@ function searchValue(value) {
 	return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
-function createStripeService({ stripeFactory = (key) => require('stripe')(key) } = {}) {
-	const clientFor = (restaurant) => stripeFactory(restaurant.stripeKey());
+function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = (key) => require('stripe')(key) } = {}) {
+	let platformClient;
+	const platform = () => {
+		if (!platformKey) throw notConfigured('Card payments are not available yet (Ordrino Stripe account missing).');
+		return platformClient || (platformClient = stripeFactory(platformKey));
+	};
+
+	/**
+	 * { stripe, opts } for one restaurant. Every call passes `opts` as its request options, which
+	 * routes it to the connected account; it is empty for restaurants with their own key.
+	 */
+	function ctx(restaurant) {
+		const access = restaurant.stripeAccess();
+		if (access.accountId) return { stripe: platform(), opts: { stripeAccount: access.accountId }, connect: true };
+		return { stripe: stripeFactory(access.secretKey), opts: {}, connect: false };
+	}
 
 	async function connectionToken(restaurant) {
-		const token = await clientFor(restaurant).terminal.connectionTokens.create();
+		const { stripe, opts } = ctx(restaurant);
+		const token = await stripe.terminal.connectionTokens.create({}, opts);
 		return token.secret;
 	}
 
+	// The Terminal location Tap to Pay connects to; created once from the restaurant's address.
+	async function terminalLocation(restaurant, saveLocationId) {
+		if (restaurant.stripeLocationId) return restaurant.stripeLocationId;
+		const { stripe, opts } = ctx(restaurant);
+		const s = restaurant.settings;
+		if (!s.address || !s.city || !s.postal_code) {
+			throw notConfigured('Please fill in the street, postcode and city in "Restaurant details" first.');
+		}
+		const location = await stripe.terminal.locations.create({
+			display_name: s.name || 'Ristorante',
+			address: { line1: s.address, city: s.city, postal_code: s.postal_code, state: s.province, country: s.country || 'IT' },
+		}, opts);
+		await saveLocationId(location.id);
+		return location.id;
+	}
+
 	async function createPaymentIntent(restaurant, amountCents, currency) {
-		return clientFor(restaurant).paymentIntents.create({
+		const { stripe, opts, connect } = ctx(restaurant);
+		const fee = connect ? Math.round(amountCents * platformFeeBps / 10000) : 0;
+		return stripe.paymentIntents.create({
 			amount: amountCents,
 			currency,
 			payment_method_types: ['card_present'],
 			capture_method: 'manual',
 			metadata: { restaurant_id: restaurant.id },
-		});
+			...(fee > 0 ? { application_fee_amount: fee } : {}),
+		}, opts);
 	}
 
 	async function capturePaymentIntent(restaurant, paymentIntentId) {
-		const stripe = clientFor(restaurant);
-		const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+		const { stripe, opts } = ctx(restaurant);
+		const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, opts);
 		// A payment from another restaurant on the same Stripe account must not be captured here
 		if (intent.metadata && intent.metadata.restaurant_id && intent.metadata.restaurant_id !== restaurant.id) {
 			throw new HttpError(403, 'This payment belongs to another restaurant.');
 		}
-		return stripe.paymentIntents.capture(paymentIntentId);
+		return stripe.paymentIntents.capture(paymentIntentId, {}, opts);
 	}
 
-	async function anonymousCustomer(stripe) {
-		const existing = await stripe.customers.list({ email: ANONYMOUS_CUSTOMER_EMAIL, limit: 1 });
+	// ---- Stripe Connect onboarding ----
+
+	async function createConnectedAccount(restaurant, email) {
+		const account = await platform().accounts.create({
+			type: 'standard',
+			country: restaurant.settings.country || 'IT',
+			...(email ? { email } : {}),
+			business_profile: { name: restaurant.settings.name },
+			metadata: { restaurant_id: restaurant.id },
+		});
+		return account.id;
+	}
+
+	async function onboardingLink(accountId, refreshUrl, returnUrl) {
+		const link = await platform().accountLinks.create({
+			account: accountId, refresh_url: refreshUrl, return_url: returnUrl, type: 'account_onboarding',
+		});
+		return link.url;
+	}
+
+	async function accountStatus(accountId) {
+		const account = await platform().accounts.retrieve(accountId);
+		return { charges_enabled: account.charges_enabled, details_submitted: account.details_submitted };
+	}
+
+	// ---- tax_mode "stripe" only ----
+
+	async function anonymousCustomer(stripe, opts) {
+		const existing = await stripe.customers.list({ email: ANONYMOUS_CUSTOMER_EMAIL, limit: 1 }, opts);
 		return existing.data[0] || stripe.customers.create({
 			email: ANONYMOUS_CUSTOMER_EMAIL, name: 'Cliente anonimo', metadata: { invoice_type: 'B2C' },
-		});
+		}, opts);
 	}
 
-	async function productByName(stripe, name) {
-		const found = await stripe.products.search({ query: `active:'true' AND name:'${searchValue(name)}'`, limit: 1 });
+	async function productByName(stripe, opts, name) {
+		const found = await stripe.products.search({ query: `active:'true' AND name:'${searchValue(name)}'`, limit: 1 }, opts);
 		if (!found.data[0]) throw new Error(`Product "${name}" not found in Stripe`);
 		return found.data[0];
 	}
 
-	async function defaultPriceId(stripe, product) {
+	async function defaultPriceId(stripe, opts, product) {
 		if (typeof product.default_price === 'string') return product.default_price;
 		if (product.default_price && product.default_price.id) return product.default_price.id;
-		const prices = await stripe.prices.list({ product: product.id, active: true, limit: 1 });
+		const prices = await stripe.prices.list({ product: product.id, active: true, limit: 1 }, opts);
 		if (!prices.data[0]) throw new Error(`No price found for product "${product.name}"`);
 		return prices.data[0].id;
 	}
 
 	/**
-	 * tax_mode "stripe" only: books the sale as a Stripe invoice and asks Stripe Tax for each
-	 * line's VAT rate. Sets item.resolved_vat_code on every item. Returns the invoice.
+	 * Books the sale as a Stripe invoice and asks Stripe Tax for each line's VAT rate.
+	 * Sets item.resolved_vat_code on every item. Returns the invoice.
 	 */
 	async function recordInvoiceWithStripeTax(restaurant, { items, tipCents, currency, paymentType, paidOutOfBand }) {
-		const stripe = clientFor(restaurant);
-		const customer = await anonymousCustomer(stripe);
+		const { stripe, opts } = ctx(restaurant);
+		const customer = await anonymousCustomer(stripe, opts);
 		const now = Math.floor(Date.now() / 1000);
 		let invoice = await stripe.invoices.create({
 			customer: customer.id,
@@ -78,10 +144,10 @@ function createStripeService({ stripeFactory = (key) => require('stripe')(key) }
 			automatic_tax: { enabled: true },
 			description: paymentType === 'cash' ? 'Pagamento contanti' : 'POS payment',
 			metadata: { payment_type: paymentType, tip_amount_cents: tipCents },
-		});
+		}, opts);
 
 		for (const item of items) {
-			const product = await productByName(stripe, item.name);
+			const product = await productByName(stripe, opts, item.name);
 			const calculation = await stripe.tax.calculations.create({
 				currency,
 				customer: customer.id,
@@ -92,39 +158,39 @@ function createStripeService({ stripeFactory = (key) => require('stripe')(key) }
 					tax_behavior: 'inclusive',
 					quantity: item.quantity,
 				}],
-			});
+			}, opts);
 			const rate = calculation.tax_breakdown[0]?.tax_rate_details?.percentage_decimal;
 			item.resolved_vat_code = normalizeVatCode(rate) || manualVatCode(item, restaurant.settings);
 			await stripe.invoiceItems.create({
 				customer: customer.id,
 				invoice: invoice.id,
-				pricing: { price: await defaultPriceId(stripe, product) },
+				pricing: { price: await defaultPriceId(stripe, opts, product) },
 				quantity: item.quantity,
 				period: { start: now, end: now },
-			});
+			}, opts);
 		}
 
 		if (tipCents > 0) {
-			const tipProduct = await productByName(stripe, TIP_PRODUCT_NAME);
+			const tipProduct = await productByName(stripe, opts, TIP_PRODUCT_NAME);
 			const tipPrice = await stripe.prices.create({
 				unit_amount: tipCents, currency, product: tipProduct.id, tax_behavior: 'unspecified',
-			});
+			}, opts);
 			await stripe.invoiceItems.create({
 				customer: customer.id, invoice: invoice.id, pricing: { price: tipPrice.id }, quantity: 1,
 				period: { start: now, end: now }, description: 'Mancia/Tip',
-			});
+			}, opts);
 		}
 
 		if (paidOutOfBand) {
-			invoice = await stripe.invoices.finalizeInvoice(invoice.id);
-			if (invoice.status !== 'paid') invoice = await stripe.invoices.pay(invoice.id, { paid_out_of_band: true });
+			invoice = await stripe.invoices.finalizeInvoice(invoice.id, {}, opts);
+			if (invoice.status !== 'paid') invoice = await stripe.invoices.pay(invoice.id, { paid_out_of_band: true }, opts);
 		}
 		return invoice;
 	}
 
-	// tax_mode "stripe" only: keeps the Stripe product catalogue in sync with the menu.
+	// Keeps the Stripe product catalogue in sync with the menu.
 	async function upsertProduct(restaurant, { create, prodId, name, unitAmount, description, taxCode, currency }) {
-		const stripe = clientFor(restaurant);
+		const { stripe, opts } = ctx(restaurant);
 		if (create) {
 			const product = await stripe.products.create({
 				name,
@@ -132,21 +198,25 @@ function createStripeService({ stripeFactory = (key) => require('stripe')(key) }
 				...(taxCode ? { tax_code: taxCode } : {}),
 				active: true,
 				default_price_data: { currency, unit_amount: unitAmount, tax_behavior: 'inclusive' },
-			});
+			}, opts);
 			return product.id;
 		}
-		const product = await stripe.products.retrieve(prodId);
-		const oldPrice = await stripe.prices.retrieve(await defaultPriceId(stripe, product));
+		const product = await stripe.products.retrieve(prodId, {}, opts);
+		const oldPrice = await stripe.prices.retrieve(await defaultPriceId(stripe, opts, product), {}, opts);
 		const price = oldPrice.unit_amount === unitAmount ? oldPrice : await stripe.prices.create({
 			currency, unit_amount: unitAmount, product: product.id, tax_behavior: 'inclusive',
-		});
+		}, opts);
 		const updated = await stripe.products.update(product.id, {
 			default_price: price.id, description, name, ...(taxCode ? { tax_code: taxCode } : {}), active: true,
-		});
+		}, opts);
 		return updated.id;
 	}
 
-	return { connectionToken, createPaymentIntent, capturePaymentIntent, recordInvoiceWithStripeTax, upsertProduct };
+	return {
+		connectionToken, terminalLocation, createPaymentIntent, capturePaymentIntent,
+		createConnectedAccount, onboardingLink, accountStatus,
+		recordInvoiceWithStripeTax, upsertProduct,
+	};
 }
 
 module.exports = { createStripeService, searchValue };

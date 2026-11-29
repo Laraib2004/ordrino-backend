@@ -1,8 +1,11 @@
 // Tenant configuration.
 //
 // restaurants/{id}         public settings the app may read (name, address, VAT number, ...)
-// restaurant_secrets/{id}  stripe_secret_key, acube_email, acube_password - server only,
-//                          the Firestore rules deny every client read and write
+// restaurant_secrets/{id}  server only - the Firestore rules deny every client read and write:
+//                          stripe_account_id   Stripe Connect account (preferred)
+//                          stripe_location_id  Terminal location in that account
+//                          stripe_secret_key   legacy: the restaurant's own encrypted key
+//                          acube_email, acube_password
 //
 // Older restaurants still keep the secrets on the public document; they are read from
 // there until scripts/migrate-secrets.js has moved them.
@@ -12,15 +15,17 @@ const { decrypt } = require('../lib/crypto');
 const SECRET_FIELDS = ['stripe_secret_key', 'acube_email', 'acube_password'];
 
 function createRestaurantService({ db, encryptionKey }) {
+	const secretsRef = (restaurantId) => db.collection('restaurant_secrets').doc(restaurantId);
+
 	async function load(restaurantId) {
 		const [publicDoc, secretDoc] = await Promise.all([
 			db.collection('restaurants').doc(restaurantId).get(),
-			db.collection('restaurant_secrets').doc(restaurantId).get(),
+			secretsRef(restaurantId).get(),
 		]);
 		if (!publicDoc.exists) throw new HttpError(404, 'Restaurant not found');
 
 		const settings = { ...publicDoc.data() };
-		const secrets = secretDoc.exists ? secretDoc.data() : {};
+		const secrets = secretDoc.exists ? { ...secretDoc.data() } : {};
 		for (const field of SECRET_FIELDS) {
 			if (secrets[field] === undefined && settings[field] !== undefined) secrets[field] = settings[field];
 			delete settings[field]; // never let a secret travel further with the public settings
@@ -29,13 +34,19 @@ function createRestaurantService({ db, encryptionKey }) {
 		return {
 			id: restaurantId,
 			settings,
-			hasStripe: Boolean(secrets.stripe_secret_key),
+			stripeAccountId: secrets.stripe_account_id || null,
+			stripeLocationId: secrets.stripe_location_id || null,
+			hasStripe: Boolean(secrets.stripe_account_id || secrets.stripe_secret_key),
 			hasAcube: Boolean(secrets.acube_email && secrets.acube_password),
-			stripeKey() {
-				if (!secrets.stripe_secret_key) {
-					throw notConfigured('Card payments are not set up for this restaurant (no Stripe key).');
-				}
-				return decrypt(secrets.stripe_secret_key, encryptionKey);
+			/**
+			 * How to reach this restaurant's Stripe account:
+			 * { accountId } through the platform (Stripe Connect), or { secretKey } for
+			 * restaurants that still use their own key.
+			 */
+			stripeAccess() {
+				if (secrets.stripe_account_id) return { accountId: secrets.stripe_account_id };
+				if (secrets.stripe_secret_key) return { secretKey: decrypt(secrets.stripe_secret_key, encryptionKey) };
+				throw notConfigured('Card payments are not set up yet. The manager can set them up in "Restaurant details".');
 			},
 			acubeCredentials() {
 				if (!secrets.acube_email || !secrets.acube_password) {
@@ -46,6 +57,11 @@ function createRestaurantService({ db, encryptionKey }) {
 		};
 	}
 
+	// Server-side fields such as the Stripe account or location id.
+	async function saveSecrets(restaurantId, fields) {
+		await secretsRef(restaurantId).set(fields, { merge: true });
+	}
+
 	// VAT rates of menu items as set by the manager (menuItems/{id}.vatRate), keyed by item id.
 	async function menuVatRates(restaurantId, menuItemIds) {
 		const ids = [...new Set(menuItemIds.filter(Boolean))];
@@ -54,7 +70,7 @@ function createRestaurantService({ db, encryptionKey }) {
 		return Object.fromEntries(docs.map((doc, i) => [ids[i], doc.exists ? doc.data().vatRate : undefined]));
 	}
 
-	return { load, menuVatRates };
+	return { load, saveSecrets, menuVatRates };
 }
 
 module.exports = { createRestaurantService, SECRET_FIELDS };

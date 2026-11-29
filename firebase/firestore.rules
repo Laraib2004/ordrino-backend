@@ -56,7 +56,7 @@ service cloud.firestore {
       // Admins edit their own business details. api_domain and secrets stay platform-managed:
       // the app sends staff login tokens to api_domain.
       allow update: if isAdmin(rid) && changesOnly([
-        'name', 'address', 'city', 'province', 'country', 'vat_number', 'recipient_code',
+        'name', 'address', 'postal_code', 'city', 'province', 'country', 'vat_number', 'recipient_code',
         'default_vat_rate', 'lastMenuUpdate'
       ]);
       allow create, delete: if false;

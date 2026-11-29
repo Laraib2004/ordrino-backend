@@ -10,12 +10,17 @@ const { createStripeService } = require('./services/stripe');
 const { paymentRoutes } = require('./routes/payments');
 const { receiptRoutes } = require('./routes/receipts');
 const { productRoutes } = require('./routes/products');
+const { connectRoutes } = require('./routes/connect');
+const { staffRoutes } = require('./routes/staff');
 
 function createApp({ config, db, auth, admin, services = {} }) {
 	const restaurants = services.restaurants || createRestaurantService({ db, encryptionKey: config.encryptionKey });
 	const acube = services.acube || createAcubeService({ db, admin, config });
-	const stripe = services.stripe || createStripeService();
-	const { requireStaff } = services.authMiddleware || createAuthMiddleware({ auth, db });
+	const stripe = services.stripe || createStripeService({
+		platformKey: config.stripePlatformKey, platformFeeBps: config.platformFeeBps,
+	});
+	const authMiddleware = services.authMiddleware || createAuthMiddleware({ auth, db });
+	const { requireStaff } = authMiddleware;
 
 	const app = express();
 	app.set('trust proxy', 1); // Render terminates TLS in front of us
@@ -32,6 +37,10 @@ function createApp({ config, db, auth, admin, services = {} }) {
 	app.get('/health', (req, res) => res.json({ ok: true }));
 	app.use(receiptRoutes({ restaurants, acube, requireStaff, requireRole, publicLimiter }));
 	app.use(apiLimiter, productRoutes({ restaurants, stripe, requireStaff, requireRole }));
+	app.use(apiLimiter, staffRoutes({ db, auth, requireStaff, requireRole, onStaffRemoved: authMiddleware.forget }));
+	app.use(apiLimiter, connectRoutes({
+		restaurants, stripe, auth, publicBaseUrlOf, encryptionKey: config.encryptionKey, requireStaff, requireRole,
+	}));
 	app.use(apiLimiter, paymentRoutes({ restaurants, stripe, acube, publicBaseUrlOf, requireStaff, requireRole }));
 
 	app.use((req, res) => res.status(404).json({ error: 'Not found' }));
