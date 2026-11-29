@@ -135,7 +135,9 @@ fiscal_receipts/{uuid}      restaurant_id, created_at   (written by the backend)
 node scripts/onboard-restaurant.js --name "Trattoria da Anna" --manager-email anna@example.it   --manager-name Anna --address "Via Roma 1" --postal-code 39100 --city Bolzano --province BZ   --vat IT01234567890 [--acube-email x --acube-password y] --apply
 ```
 
-It prints a link for the manager to choose a password. The manager then signs in to the app and:
+It prints a link for the manager to choose a password. Step-by-step guide for you and the restaurant: [docs/NEW-RESTAURANT.md](docs/NEW-RESTAURANT.md).
+
+The manager then signs in to the app and:
 1. **Restaurant details -> Set up card payments**: Stripe's own page, about 10 minutes with ID and IBAN. Payments go straight to the restaurant's Stripe account (plus your optional `PLATFORM_FEE_BPS`).
 2. **Set up tables**, **Menu** (with VAT per dish) and **Staff** (logins for waiters, kitchen and bar).
 

@@ -3,7 +3,7 @@ const validate = require('../lib/validate');
 const { HttpError, badRequest, forbidden } = require('../lib/errors');
 
 // Roles a manager may hand out. New managers are created by the platform (scripts/onboard-restaurant.js).
-const STAFF_ROLES = ['waiter', 'kitchen_preparer', 'barkeeper_preparer'];
+const STAFF_ROLES = ['waiter', 'kitchen_preparer', 'barkeeper_preparer', 'pizzeria_preparer'];
 
 /**
  * Managers add and remove their own staff. Accounts are created with the Admin SDK, because
@@ -28,7 +28,7 @@ function staffRoutes({ db, auth, requireStaff, requireRole, onStaffRemoved = () 
 		const role = req.body.role;
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Please type a valid email address.');
 		if (password.length < 8) throw badRequest('The password needs at least 8 characters.');
-		if (!STAFF_ROLES.includes(role)) throw badRequest('Please choose waiter, kitchen or bar.');
+		if (!STAFF_ROLES.includes(role)) throw badRequest('Please choose waiter, kitchen, bar or pizzeria.');
 
 		let user;
 		try {
