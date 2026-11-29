@@ -187,6 +187,8 @@ Captures the intent, builds a Stripe invoice, then fiscalizes as an **electronic
 
 A captured-vs-expected amount mismatch is logged as a warning, not rejected.
 
+Once the capture itself succeeds the route always answers `200`: if the invoice or fiscal receipt fails afterwards, `hosted_invoice_url` is missing and `fiscal_error` explains why. The card has been charged at that point, so the app closes the items and tells staff to issue the receipt manually instead of retrying (which would charge twice). `/cash_payment` reports a failed fiscal receipt the same way.
+
 ### `POST /cash_payment`
 
 Same shape minus `payment_intent_id`/`subtotal_amount_cents`. Creates the invoice, finalizes it, pays it `paid_out_of_band`, then fiscalizes as **cash**. `transaction_ref` is the invoice id.
@@ -286,6 +288,12 @@ Rotating `ENCRYPTION_KEY` invalidates every stored secret — re-encrypt them al
 Read by this service (written by the Android app / by hand):
 
 ```
+fiscal_receipts/{receiptUuid}   # written by the backend
+  restaurant_id         # lets GET /public/receipt/:uuid log in with the right A-Cube account
+  created_at
+```
+
+```
 restaurants/{restaurantId}
   name, address, city, province, country
   vat_number            # sent as fiscal_id / business_vat
@@ -317,11 +325,7 @@ On the free tier the instance sleeps; the first request after idle (usually `/co
 
 Worth knowing before debugging — these are real, present in `server.js`:
 
-- **`GET /public/receipt/:uuid` calls `getAcubeToken()` with no arguments.** It only works while a token from an earlier payment is still cached. After a restart or 23 h idle, the cache is empty and it reaches `decrypt(undefined)` → the customer's QR code returns *"Could not retrieve receipt."* Fix: look up the receipt's restaurant and pass its credentials.
-- **The A-Cube token cache is a single global.** `acubeTokenCache` is shared across all tenants, so restaurant B's request can be signed with restaurant A's token. Should be keyed by `restaurant_id`.
-- **`getOrCreateCustomerByEmail` references undefined variables** (`customer_name`, `customer_address`, `customer_city`, `customer_postal_code`, `province`, `customer_country`, `customer_fiscal_code`, `customer_vat`) in its `create` branch. It survives only because the anonymous customer already exists in each account; against a fresh Stripe account it throws `ReferenceError`.
 - **No authentication.** Any caller who knows a `restaurant_id` can mint connection tokens, create PaymentIntents, void receipts or rewrite the product catalogue, and `cors()` is wide open. Firebase ID-token verification on every route is the natural fix.
-- **`if (!restaurant_id.length)` throws on `undefined`** rather than returning 400. In `/create_payment_intent`, `/capture_payment_intent` and `/cash_payment` this guard and the Firestore read sit *outside* the `try`, so a malformed request becomes an unhandled rejection instead of a 500.
 - **Invoice line items are matched by product name** (`products.search({ query: "name:'…'" })`) even though the app already stores `prodId` on each menu item. Renaming or duplicating a product breaks payment; looking up by id would not.
 - **The `crypto` package in `dependencies`** is the deprecated npm placeholder, not Node's built-in module — the code correctly uses the built-in, so the dependency can be dropped.
 - **`package-lock.json` is gitignored** while the file exists locally, so deploys don't get reproducible installs.

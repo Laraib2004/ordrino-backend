@@ -30,15 +30,17 @@ const db = admin.firestore();
 // ==========================================
 // 1. A-CUBE AUTHENTICATION MANAGER
 // ==========================================
-let acubeTokenCache = null;
-let tokenExpirationTime = 0;
+// Keyed by A-Cube account email: each restaurant has its own credentials, so one
+// shared token would sign restaurant B's receipts with restaurant A's account.
+const acubeTokenCache = new Map(); // email -> { token, expiresAt }
 
 async function getAcubeToken(email, password) {
 	const now = Date.now();
+	const cached = acubeTokenCache.get(email);
 
 	// Buffer: Refresh if token expires in less than 5 minutes (300000 ms)
-	if (acubeTokenCache && now < tokenExpirationTime - 300000) {
-		return acubeTokenCache;
+	if (cached && now < cached.expiresAt - 300000) {
+		return cached.token;
 	}
 
 	console.log("A-Cube Token expired or missing. Refreshing...");
@@ -57,14 +59,15 @@ async function getAcubeToken(email, password) {
 			headers: { 'Content-Type': 'application/json' }
 		});
 
-		acubeTokenCache = response.data.token;
-
 		// Decode token to find expiration (optional, but good practice)
 		// Or just trust the docs saying it lasts 24h. We'll set a safe local expiry of 23 hours.
-		tokenExpirationTime = now + (23 * 60 * 60 * 1000);
+		acubeTokenCache.set(email, {
+			token: response.data.token,
+			expiresAt: now + (23 * 60 * 60 * 1000)
+		});
 
 		console.log("A-Cube Login Successful. Token cached.");
-		return acubeTokenCache;
+		return response.data.token;
 
 	} catch (error) {
 		console.error("A-Cube Login Failed:", error.response ? error.response.data : error.message);
@@ -72,10 +75,38 @@ async function getAcubeToken(email, password) {
 	}
 }
 
+// The customer's QR code only carries the receipt UUID. Remember which restaurant issued it,
+// so the public receipt route can log in with that restaurant's A-Cube account even after
+// a restart (Render's free tier sleeps, which empties the token cache).
+async function rememberReceiptOwner(uuid, restaurant_id) {
+	if (!uuid || !restaurant_id) return;
+	try {
+		await db.collection('fiscal_receipts').doc(uuid).set({
+			restaurant_id,
+			created_at: admin.firestore.FieldValue.serverTimestamp()
+		});
+	} catch (e) {
+		console.error(`Could not index receipt ${uuid}:`, e.message);
+	}
+}
+
+// Stripe search queries put values in single quotes; dish names like "all'amatriciana" must be escaped.
+function stripeSearchValue(value) {
+	return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+// Prefer the product's current default price; the newest listed price is only a fallback.
+async function getProductPriceId(tenantStripe, product) {
+	if (typeof product.default_price === 'string') return product.default_price;
+	if (product.default_price && product.default_price.id) return product.default_price.id;
+	const prices = await tenantStripe.prices.list({ product: product.id, active: true, limit: 1 });
+	return prices.data[0] ? prices.data[0].id : null;
+}
+
 // ==========================================
 // 2. FISCALIZATION LOGIC (Updated)
 // ==========================================
-async function fiscalizeTransaction({ items, tip_cents, fiscal_id, type, transaction_ref }, backendUrl, email, password) {
+async function fiscalizeTransaction({ items, tip_cents, fiscal_id, type, transaction_ref, restaurant_id }, backendUrl, email, password) {
 	console.log(`Starting Fiscalization for ${type} transaction: ${transaction_ref}`);
 
 	try {
@@ -100,7 +131,9 @@ async function fiscalizeTransaction({ items, tip_cents, fiscal_id, type, transac
 			});
 		}
 
-		const totalAmount = fiscalItems.reduce((sum, i) => sum + (i.unit_price * i.quantity), 0);
+		// Sum in cents: adding euro floats gives amounts like 6.8999999999 that A-Cube won't match
+		const totalCents = fiscalItems.reduce((sum, i) => sum + Math.round(i.unit_price * 100) * i.quantity, 0);
+		const totalAmount = totalCents / 100;
 
 		const payload = {
 			fiscal_id: fiscal_id,
@@ -124,6 +157,7 @@ async function fiscalizeTransaction({ items, tip_cents, fiscal_id, type, transac
 
 		const uuid = createRes.data.uuid;
 		console.log(`Fiscal Receipt Queued. UUID: ${uuid}`);
+		await rememberReceiptOwner(uuid, restaurant_id);
 
 		// D. POLLING LOOP
 		let fiscalDoc = null;
@@ -206,7 +240,7 @@ app.post('/connection_token', async (req, res) => {
 		console.log("starting connecion token");
 		const { restaurant_id } = req.body;
 
-		if (!restaurant_id.length) return res.status(400).json({ error: "No restaurant id" });
+		if (!restaurant_id) return res.status(400).json({ error: "No restaurant id" });
 
 
 		// Fetch the restaurant configuration from Firebase
@@ -241,7 +275,7 @@ app.post('/create_payment_intent', async (req, res) => {
 	const { amount, currency = 'eur', restaurant_id } = req.body;
 	if (!amount) return res.status(400).json({ error: 'Amount required' });
 
-	if (!restaurant_id.length) return res.status(400).json({ error: "No restaurant id" });
+	if (!restaurant_id) return res.status(400).json({ error: "No restaurant id" });
 
 	// Fetch the restaurant configuration from Firebase
 	const restaurantDoc = await db.collection('restaurants').doc(restaurant_id).get();
@@ -292,9 +326,9 @@ app.post('/capture_payment_intent', async (req, res) => {
 
 	if (!payment_intent_id || !items.length) return res.status(400).json({ error: 'Missing data' });
 
-	if (!restaurant_id.length) return res.status(400).json({ error: "No restaurant id" });
+	if (!restaurant_id) return res.status(400).json({ error: "No restaurant id" });
 
-	if (!backendUrl.length) return res.status(400).json({ error: "No backendUrl" });
+	if (!backendUrl) return res.status(400).json({ error: "No backendUrl" });
 
 	// Fetch the restaurant configuration from Firebase
 	const restaurantDoc = await db.collection('restaurants').doc(restaurant_id).get();
@@ -324,9 +358,18 @@ app.post('/capture_payment_intent', async (req, res) => {
 	// This ensures we use THIS restaurant's account, not the platform's.
 	const tenantStripe = require('stripe')(decryptedStripeKey);
 
+	// 1. Capture Payment. If this fails no money moved, so the app may safely retry.
+	let paymentIntent;
 	try {
-		// 1. Capture Payment
-		const paymentIntent = await tenantStripe.paymentIntents.capture(payment_intent_id);
+		paymentIntent = await tenantStripe.paymentIntents.capture(payment_intent_id);
+	} catch (error) {
+		console.error(error);
+		return res.status(500).json({ error: error.message });
+	}
+
+	// From here on the card IS charged: never answer with an error status, or the waiter sees
+	// "capture failed", keeps the table open and charges the customer a second time.
+	try {
 
 		// 2. Validate Amount
 		const expected = subtotal_amount_cents + tip_amount_cents;
@@ -357,7 +400,7 @@ app.post('/capture_payment_intent', async (req, res) => {
 			for (const item of items) {
 				// Search for matching Stripe product
 				const stripeProducts = await tenantStripe.products.search({
-					query: `active:\'true\' AND name:\'${item.name}\'`,
+					query: `active:'true' AND name:'${stripeSearchValue(item.name)}'`,
 					limit: 1
 				});
 
@@ -366,12 +409,9 @@ app.post('/capture_payment_intent', async (req, res) => {
 				}
 
 				// Get the default price for this product
-				const prices = await tenantStripe.prices.list({
-					product: stripeProducts.data[0].id,
-					limit: 1
-				});
+				const priceId = await getProductPriceId(tenantStripe, stripeProducts.data[0]);
 
-				if (!prices.data[0]) {
+				if (!priceId) {
 					throw new Error(`No price found for product "${item.name}"`);
 				}
 
@@ -413,7 +453,7 @@ app.post('/capture_payment_intent', async (req, res) => {
 					customer: customer.id,
 					invoice: invoice.id,
 					pricing: {
-						price: prices.data[0].id
+						price: priceId
 					},
 					quantity: item.quantity,
 					period: {
@@ -478,7 +518,8 @@ app.post('/capture_payment_intent', async (req, res) => {
 			tip_cents: tip_amount_cents,
 			fiscal_id: business_vat,
 			type: 'electronic',
-			transaction_ref: payment_intent_id
+			transaction_ref: payment_intent_id,
+			restaurant_id
 		}, backendUrl, config.acube_email, config.acube_password);
 
 		res.json({
@@ -486,12 +527,18 @@ app.post('/capture_payment_intent', async (req, res) => {
 			stripe_status: paymentIntent.status,
 			hosted_invoice_url: fiscalResult.public_url,
 			invoice_pdf: invoice.invoice_pdf,
-			fiscal_receipt: fiscalResult // Contains the Document Number & PDF URL
+			fiscal_receipt: fiscalResult, // Contains the Document Number & PDF URL
+			fiscal_error: fiscalResult.success ? undefined : fiscalResult.error
 		});
 
 	} catch (error) {
-		console.error(error);
-		res.status(500).json({ error: error.message });
+		console.error(`Payment ${payment_intent_id} captured but receipt failed:`, error);
+		res.json({
+			success: true,
+			captured: true,
+			stripe_status: paymentIntent.status,
+			fiscal_error: error.message
+		});
 	}
 });
 
@@ -505,8 +552,8 @@ app.post('/cash_payment', async (req, res) => {
 
 	if (!items.length) return res.status(400).json({ error: 'No items' });
 
-	if (!restaurant_id.length) return res.status(400).json({error: "No restaurant id"});
-	if (!backendUrl.length) return res.status(400).json({ error: "No backend url provided" });
+	if (!restaurant_id) return res.status(400).json({error: "No restaurant id"});
+	if (!backendUrl) return res.status(400).json({ error: "No backend url provided" });
 
 	// Fetch the restaurant configuration from Firebase
 	const restaurantDoc = await db.collection('restaurants').doc(restaurant_id).get();
@@ -577,7 +624,7 @@ app.post('/cash_payment', async (req, res) => {
 			for (const item of items) {
 				// Search for matching Stripe product
 				const stripeProducts = await tenantStripe.products.search({
-					query: `active:\'true\' AND name:\'${item.name}\'`,
+					query: `active:'true' AND name:'${stripeSearchValue(item.name)}'`,
 					limit: 1
 				});
 
@@ -586,12 +633,9 @@ app.post('/cash_payment', async (req, res) => {
 				}
 
 				// Get the default price for this product
-				const prices = await tenantStripe.prices.list({
-					product: stripeProducts.data[0].id,
-					limit: 1
-				});
+				const priceId = await getProductPriceId(tenantStripe, stripeProducts.data[0]);
 
-				if (!prices.data[0]) {
+				if (!priceId) {
 					throw new Error(`No price found for product "${item.name}"`);
 				}
 
@@ -634,7 +678,7 @@ app.post('/cash_payment', async (req, res) => {
 					customer: customer.id,
 					invoice: invoice.id,
 					pricing: {
-						price: prices.data[0].id
+						price: priceId
 					},
 					quantity: item.quantity,
 					period: {
@@ -704,7 +748,8 @@ app.post('/cash_payment', async (req, res) => {
 			tip_cents: tip_amount_cents,
 			fiscal_id: business_vat,
 			type: 'cash',
-			transaction_ref: invoice.id // Use Invoice ID as ref
+			transaction_ref: invoice.id, // Use Invoice ID as ref
+			restaurant_id
 		}, backendUrl, config.acube_email, config.acube_password);
 
 		res.json({
@@ -712,7 +757,8 @@ app.post('/cash_payment', async (req, res) => {
 			invoice_id: invoice.id,
 			hosted_invoice_url: fiscalResult.public_url,
 			invoice_pdf: invoice.invoice_pdf,
-			fiscal_receipt: fiscalResult // Contains the Document Number & PDF URL
+			fiscal_receipt: fiscalResult, // Contains the Document Number & PDF URL
+			fiscal_error: fiscalResult.success ? undefined : fiscalResult.error
 		});
 
 	} catch (error) {
@@ -737,7 +783,7 @@ app.post('/create-update-product', async (req, res) => {
 			restaurant_id
 		} = req.body;
 
-		if (!restaurant_id.length) return res.status(400).json({ error: "No restaurant id" });
+		if (!restaurant_id) return res.status(400).json({ error: "No restaurant id" });
 
 		// Fetch the restaurant configuration from Firebase
 		const restaurantDoc = await db.collection('restaurants').doc(restaurant_id).get();
@@ -802,7 +848,8 @@ app.post('/create-update-product', async (req, res) => {
 		else {
 			const product = await tenantStripe.products.create({
 				name: itemName,
-				description,
+				// Stripe rejects an empty-string description on create
+				...(description ? { description } : {}),
 				tax_code,
 				active: true,
 				default_price_data: {
@@ -873,6 +920,7 @@ app.post('/void_receipt', async (req, res) => {
 		const newVoidDocument = voidRes.data;
 
 		console.log(`Receipt voided successfully. New Void UUID: ${newVoidDocument.uuid}`);
+		await rememberReceiptOwner(newVoidDocument.uuid, restaurant_id);
 
 		res.json({
 			success: true,
@@ -904,8 +952,24 @@ app.get('/public/receipt/:uuid', async (req, res) => {
 	try {
 		console.log(`Proxying receipt request for: ${uuid}`);
 
-		// 1. Get a fresh token (using your existing helper)
-		const authToken = await getAcubeToken();
+		// 1. Log in with the account of the restaurant that issued this receipt.
+		// Calling getAcubeToken() without credentials only worked while some token was still
+		// cached, so customers' QR codes broke after every restart / sleep.
+		let authToken;
+		const owner = await db.collection('fiscal_receipts').doc(uuid).get();
+		if (owner.exists) {
+			const restaurantDoc = await db.collection('restaurants').doc(owner.data().restaurant_id).get();
+			const config = restaurantDoc.exists ? restaurantDoc.data() : {};
+			if (!config.acube_email || !config.acube_password) {
+				throw new Error(`A-Cube credentials missing for restaurant ${owner.data().restaurant_id}`);
+			}
+			authToken = await getAcubeToken(config.acube_email, config.acube_password);
+		} else {
+			// Receipts issued before the fiscal_receipts index existed: best effort with any cached token
+			const anyCached = acubeTokenCache.values().next().value;
+			if (!anyCached) throw new Error(`Unknown receipt ${uuid} and no cached A-Cube token`);
+			authToken = anyCached.token;
+		}
 		const acubeUrl = process.env.ACUBE_API_URL || 'https://api-sandbox.acubeapi.com';
 
 		// 2. Request the PDF from A-Cube
@@ -936,19 +1000,12 @@ async function getOrCreateCustomerByEmail(anonymousCustomerEmail, tenantStripe) 
 	let customer;
 	try {
 		const customers = await tenantStripe.customers.list({ email: anonymousCustomerEmail, limit: 1 });
+		// The create branch used to reference undefined variables and threw ReferenceError
+		// for every payment on a freshly onboarded Stripe account.
 		customer = customers.data[0] || await tenantStripe.customers.create({
 			email: anonymousCustomerEmail,
-			name: customer_name,
-			address: {
-				line1: customer_address,
-				city: customer_city,
-				postal_code: customer_postal_code,
-				state: province,
-				country: customer_country
-			},
+			name: 'Cliente anonimo',
 			metadata: {
-				fiscal_code: customer_fiscal_code,
-				vat_number: customer_vat,
 				invoice_type: 'B2C'
 			}
 		});
