@@ -1,0 +1,93 @@
+rules_version = '2';
+
+// Ordrino access rules. Every staff member belongs to one restaurant (users/{uid}.restaurantId)
+// and has one role: admin, waiter, or a preparer (kitchen_preparer, barkeeper_preparer).
+// Staff accounts are created by the platform (Admin SDK); clients can never change a profile.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isStaffOf(rid) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && profile().restaurantId == rid;
+    }
+    function isAdmin(rid) {
+      return isStaffOf(rid) && profile().role == 'admin';
+    }
+    // Front of house: takes orders and payments
+    function isFloor(rid) {
+      return isStaffOf(rid) && profile().role in ['admin', 'waiter'];
+    }
+    function isPreparer(rid) {
+      return isStaffOf(rid) && profile().role.matches('.*_preparer');
+    }
+    function changesOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn()
+        && (request.auth.uid == uid || isAdmin(resource.data.restaurantId));
+      allow write: if false;
+    }
+
+    // App update information, read by every signed-in device
+    match /config/{doc} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // Server only: Stripe / A-Cube credentials and the receipt index
+    match /restaurant_secrets/{rid} {
+      allow read, write: if false;
+    }
+    match /fiscal_receipts/{uuid} {
+      allow read, write: if false;
+    }
+
+    match /restaurants/{rid} {
+      allow read: if isStaffOf(rid);
+      // Admins edit their own business details. api_domain and secrets stay platform-managed:
+      // the app sends staff login tokens to api_domain.
+      allow update: if isAdmin(rid) && changesOnly([
+        'name', 'address', 'city', 'province', 'country', 'vat_number', 'recipient_code',
+        'default_vat_rate', 'lastMenuUpdate'
+      ]);
+      allow create, delete: if false;
+
+      match /menuItems/{itemId} {
+        allow read: if isStaffOf(rid);
+        allow write: if isAdmin(rid);
+      }
+
+      match /tables/{tableId} {
+        allow read: if isStaffOf(rid);
+        allow create, delete: if isAdmin(rid);
+        allow update: if isFloor(rid);
+
+        match /currentOrder/{itemId} {
+          allow read: if isStaffOf(rid);
+          allow write: if isFloor(rid);
+        }
+        match /historyReceiptToday/{receiptId} {
+          allow read, write: if isFloor(rid);
+        }
+      }
+
+      // Kitchen / bar tickets
+      match /orderQueue/{ticketId} {
+        allow read: if isStaffOf(rid);
+        allow create: if isFloor(rid);
+        allow update: if isFloor(rid) || (isPreparer(rid) && changesOnly(['status']));
+        // Preparers clear served tickets at the end of the day
+        allow delete: if isFloor(rid) || (isPreparer(rid) && resource.data.status == 'Served');
+      }
+    }
+  }
+}

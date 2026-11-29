@@ -1,91 +1,56 @@
 # Ordrino Backend
 
-Express API behind the [Ordrino](https://github.com/Laraib2004/orderman) Android POS app. It does three things the phone must never do itself:
+Express API behind the [Ordrino](https://github.com/Laraib2004/orderman) Android POS app. It does what the phone must never do itself:
 
-1. **Holds Stripe secrets.** Each restaurant's secret key lives encrypted in Firestore and is decrypted per request — the app only ever sends a `restaurant_id`.
-2. **Talks to Stripe** — Terminal connection tokens, PaymentIntents, invoices, tax calculation, product catalogue.
-3. **Fiscalizes** every sale through **A-Cube** (Italian electronic receipts), then serves the resulting receipt PDF behind a public URL for the customer's QR code.
+1. **Holds tenant secrets.** Each restaurant's Stripe key and A-Cube password live encrypted in `restaurant_secrets/{id}`, which the app can never read.
+2. **Takes card payments** through Stripe Terminal (Tap to Pay).
+3. **Fiscalizes** every sale through **A-Cube** (Italian electronic receipts) and serves the receipt PDF behind a public URL for the customer's QR code.
+
+VAT is set **by hand** on each menu item (default: the restaurant's `default_vat_rate`, else 10%). Stripe Tax and Stripe Invoicing are optional paid extras, used only for restaurants with `tax_mode: "stripe"`.
 
 Deployed at `https://ordrino-backend.onrender.com`.
-
----
-
-## Table of contents
-
-- [Multi-tenancy model](#multi-tenancy-model)
-- [Tech stack](#tech-stack)
-- [Project layout](#project-layout)
-- [Environment variables](#environment-variables)
-- [Running locally](#running-locally)
-- [API reference](#api-reference)
-- [Payment flows](#payment-flows)
-- [Fiscalization](#fiscalization)
-- [Encrypting a Stripe key](#encrypting-a-stripe-key)
-- [Firestore configuration](#firestore-configuration)
-- [Deployment](#deployment)
-- [Known issues](#known-issues)
-
----
-
-## Multi-tenancy model
-
-There is **no global Stripe client**. Every route:
-
-```js
-const restaurantDoc = await db.collection('restaurants').doc(restaurant_id).get();
-const config        = restaurantDoc.data();
-const tenantStripe  = require('stripe')(decrypt(config.stripe_secret_key));
-```
-
-So the same deployment serves any number of restaurants, each charging into its own Stripe account and filing receipts under its own A-Cube credentials. `restaurant_id` is required on every route.
-
-```
-Android app ──POST restaurant_id──► Ordrino backend
-                                        │
-                                        ├─► Firestore (Admin SDK)  read tenant config
-                                        ├─► decrypt(stripe_secret_key)  AES-256-CBC
-                                        ├─► Stripe (per-tenant client)
-                                        └─► A-Cube (per-tenant login)
-```
-
----
-
-## Tech stack
-
-| Purpose | Package |
-|---|---|
-| HTTP server | `express` ^5.1.0 |
-| Firestore access | `firebase-admin` ^13.6.1 |
-| Payments | `stripe` ^18.3.0 |
-| A-Cube / HTTP client | `axios` ^1.13.5 |
-| Config | `dotenv` ^17.2.4 |
-| CORS | `cors` ^2.8.5 |
-| Key encryption | Node built-in `crypto` (AES-256-CBC) |
-
-CommonJS (`"type": "commonjs"`), single-file server.
 
 ---
 
 ## Project layout
 
 ```
-stripe-terminal-backend/
-├── server.js        # everything: helpers, fiscalization, all 7 routes
-├── crypto.js        # encrypt() / decrypt() for stripe_secret_key
-├── package.json
-├── .env             # gitignored — never commit
-└── .gitignore       # node_modules/, .env, package-lock.json
+server.js                     entry point: config, Firebase Admin, listen
+src/
+  app.js                      builds the Express app from its dependencies (tests pass fakes)
+  config.js                   environment variables, validated at boot
+  middleware/auth.js          Firebase ID token -> req.staff { uid, role, restaurantId }
+  routes/payments.js          /connection_token, /create_payment_intent, /capture_payment_intent, /cash_payment
+  routes/receipts.js          /void_receipt, GET /public/receipt/:uuid
+  routes/products.js          /create-update-product (tax_mode "stripe" only)
+  services/restaurants.js     public settings + decrypted secrets per restaurant, menu VAT rates
+  services/acube.js           A-Cube login cache, issue / void / fetch receipts
+  services/stripe.js          per-tenant Stripe client, payments, optional Stripe Tax invoices
+  services/tax.js             VAT codes and the manual VAT rules
+  lib/crypto.js               AES-256-GCM for secrets (reads old AES-CBC values too)
+  lib/validate.js             request validation (amounts are integer cents)
+  lib/errors.js               HttpError: messages safe to show to staff
+firebase/
+  firestore.rules             Firestore security rules (tenant isolation, roles)
+  rules.test.js               rules tests, run against the Firestore emulator
+scripts/
+  encrypt-secret.js           encrypt a Stripe key / A-Cube password for restaurant_secrets
+  migrate-secrets.js          one-off: move secrets out of restaurants/{id}, index old receipts
+test/                         API and unit tests (node:test)
 ```
 
-`server.js` is organised as:
+---
 
-| Lines | Section |
-|---|---|
-| 1–30 | bootstrap: express, CORS, Firebase Admin init from `FIREBASE_SERVICE_ACCOUNT` |
-| 32–75 | A-Cube auth manager (`getAcubeToken`, 23 h cache) |
-| 77–185 | `fiscalizeTransaction` — build payload, POST, poll 15× for `ready`, fetch PDF |
-| 187–200 | `formatDate` helper |
-| 204–965 | routes + `getOrCreateCustomerByEmail` |
+## Security model
+
+- **Every app route needs a Firebase ID token** (`Authorization: Bearer <token>`). The restaurant and role come from `users/{uid}`, never from the request body; an old-style `restaurant_id` in the body must match or the request is refused (403). Disabled or deleted staff accounts stop working at once (`checkRevoked`).
+- **Roles:** payments, connection tokens and storno need `admin` or `waiter`; product sync needs `admin`.
+- **Storno** only works on receipts issued by the caller's restaurant (`fiscal_receipts/{uuid}.restaurant_id`).
+- **The QR URL** comes from `PUBLIC_BASE_URL`, never from the client.
+- **Input validation:** amounts are whole cents (card payments €0.50 to €10,000), at most 200 items per receipt, receipt ids must be UUIDs.
+- **Rate limits:** 120 requests/min per IP on the API, 30/min on the public receipt route. `helmet` headers, no CORS (only the Android app calls this API).
+- **Errors:** unexpected errors answer with a generic message; details stay in the server log.
+- **Firestore rules** (`firebase/firestore.rules`): staff only see their own restaurant; only admins edit the menu, tables and business details; preparers can only move a ticket's status; nobody can change their own role; secrets and the receipt index are server-only.
 
 ---
 
@@ -93,239 +58,88 @@ stripe-terminal-backend/
 
 | Variable | Required | Notes |
 |---|---|---|
-| `PORT` | no | defaults to `3000` |
-| `FIREBASE_SERVICE_ACCOUNT` | **yes** | the whole service-account JSON as one string. Missing → process exits at boot |
-| `ENCRYPTION_KEY` | **yes** | 32-byte key, hex-encoded (64 hex chars). Used by `crypto.js` |
-| `ACUBE_API_URL` | no | defaults to `https://api-sandbox.acubeapi.com` |
-| `NODE_ENV` | no | anything other than `production` uses the A-Cube **sandbox** login host |
+| `FIREBASE_SERVICE_ACCOUNT` | yes* | the service-account JSON on one line (Render) |
+| `FIREBASE_SERVICE_ACCOUNT_FILE` | yes* | or a path to the key file (local development) |
+| `ENCRYPTION_KEY` | yes | 64 hex characters; boot fails otherwise |
+| `PUBLIC_BASE_URL` | in production | base URL printed in receipt QR codes, e.g. `https://ordrino-backend.onrender.com` |
+| `NODE_ENV` | no | `production` uses the live A-Cube login host |
+| `ACUBE_API_URL` | no | defaults to the A-Cube sandbox; set `https://api.acubeapi.com` when going live |
+| `ACUBE_LOGIN_URL` | no | overrides the login host (local tests) |
+| `PORT` | no | defaults to 3000 |
 
-Note the two independent switches: `ACUBE_API_URL` selects the receipts host, `NODE_ENV` selects the login host. Set **both** when going live:
-
-```
-NODE_ENV=production
-ACUBE_API_URL=https://api.acubeapi.com
-```
+See `.env.example`.
 
 ---
 
-## Running locally
+## Running and testing
 
 ```bash
-npm install
-node server.js          # → Server running on port 3000
+npm ci
+npm test              # API + unit tests, no network
+npm run test:rules    # Firestore rules, starts the emulator (needs Java and firebase-tools)
+npm start
 ```
 
-Create a `.env` first:
-
-```
-PORT=3000
-NODE_ENV=development
-ACUBE_API_URL=https://api-sandbox.acubeapi.com
-ENCRYPTION_KEY=<64 hex chars>
-FIREBASE_SERVICE_ACCOUNT={"type":"service_account", ... }
-```
-
-The service-account JSON is the file in `Ordrino/firebase/`. There is no `npm start` script and no test suite.
-
-To hit it from the Android app while developing, set the tenant's `api_domain` in Firestore to your tunnel/LAN URL — the app reads its base URL from there, nothing is hardcoded on the device.
+CI (`.github/workflows/ci.yml`) runs both test suites and `npm audit` on every push and pull request.
 
 ---
 
-## API reference
+## API
 
-All routes take JSON. Every route requires `restaurant_id` in the body except the public receipt endpoint.
+All app routes take JSON and need the `Authorization` header. Amounts are cents.
 
-### `POST /connection_token`
+| Route | Body | Answer |
+|---|---|---|
+| `POST /connection_token` | – | `{ secret }` |
+| `POST /create_payment_intent` | `{ amount }` | `{ client_secret, id }` |
+| `POST /capture_payment_intent` | `{ payment_intent_id, items, tip_amount_cents }` | `{ success, stripe_status, hosted_invoice_url, fiscal_receipt, fiscal_error? }` |
+| `POST /cash_payment` | `{ items, tip_amount_cents }` | `{ success, invoice_id, hosted_invoice_url, fiscal_receipt, fiscal_error? }` |
+| `POST /void_receipt` | `{ receipt_uuid }` | `{ success, original_uuid, void_uuid, status }` |
+| `POST /create-update-product` | `{ create, prod_id, itemName, unit_amount, description, tax_code }` | `{ prodId, synced }` |
+| `GET /public/receipt/:uuid` | – | the receipt PDF (public) |
+| `GET /health` | – | `{ ok: true }` |
 
-Stripe Terminal connection token, used by the app's `CustomConnectionTokenProvider`.
+`items` are `[{ name, quantity, unit_price, menu_item_id }]`. The VAT code of each line is taken from `restaurants/{id}/menuItems/{menu_item_id}.vatRate`, so it cannot be changed from the phone. Tips are always printed with VAT nature `N2`.
 
-```jsonc
-// request
-{ "restaurant_id": "abc123" }
-// response
-{ "secret": "pst_test_..." }
-```
-
-### `POST /create_payment_intent`
-
-Creates a `card_present` PaymentIntent with **manual capture** against an anonymous customer.
-
-```jsonc
-{ "amount": 1250, "currency": "eur", "restaurant_id": "abc123" }
-→ { "client_secret": "pi_..._secret_...", "id": "pi_..." }
-```
-
-`amount` is in cents and must already include the tip.
-
-### `POST /capture_payment_intent`
-
-Captures the intent, builds a Stripe invoice, then fiscalizes as an **electronic** payment.
-
-```jsonc
-{
-  "payment_intent_id": "pi_...",
-  "items": [{ "name": "Espresso", "quantity": 2, "unit_price": 120 }],
-  "currency": "eur",
-  "subtotal_amount_cents": 240,
-  "tip_amount_cents": 100,
-  "business_vat": "IT01234567890",
-  "restaurant_id": "abc123",
-  "backendUrl": "https://ordrino-backend.onrender.com",
-  "service_date": "16-02-2026 20:30"   // DD-MM-YYYY HH:mm, optional
-}
-```
-
-```jsonc
-{
-  "success": true,
-  "stripe_status": "succeeded",
-  "hosted_invoice_url": ".../public/receipt/<uuid>",   // ← goes in the QR code
-  "invoice_pdf": "https://pay.stripe.com/...",
-  "fiscal_receipt": { "success": true, "status": "completed", "uuid": "...", "document_number": "0001-1300", "public_url": "..." }
-}
-```
-
-A captured-vs-expected amount mismatch is logged as a warning, not rejected.
-
-Once the capture itself succeeds the route always answers `200`: if the invoice or fiscal receipt fails afterwards, `hosted_invoice_url` is missing and `fiscal_error` explains why. The card has been charged at that point, so the app closes the items and tells staff to issue the receipt manually instead of retrying (which would charge twice). `/cash_payment` reports a failed fiscal receipt the same way.
-
-### `POST /cash_payment`
-
-Same shape minus `payment_intent_id`/`subtotal_amount_cents`. Creates the invoice, finalizes it, pays it `paid_out_of_band`, then fiscalizes as **cash**. `transaction_ref` is the invoice id.
-
-### `POST /create-update-product`
-
-Keeps the Stripe product catalogue in sync with the Ordrino menu. Called from `AddEditMenuItemActivity`.
-
-```jsonc
-{
-  "create": true,            // false → update path, requires prod_id
-  "prod_id": "prod_...",
-  "itemName": "Espresso",
-  "description": "",
-  "unit_amount": 120,        // cents, tax_behavior: inclusive
-  "tax_code": "txcd_...",
-  "currency": "eur",
-  "restaurant_id": "abc123"
-}
-→ { "prodId": "prod_..." }
-```
-
-On update, a new Price is created only when `unit_amount` actually changed; otherwise the existing default price is reused.
-
-### `POST /void_receipt`
-
-Voids a fiscal receipt at A-Cube (`DELETE /receipts/:uuid`). A-Cube answers with a **new** void document, whose UUID gets its own public receipt URL.
-
-```jsonc
-{ "receipt_uuid": "...", "restaurant_id": "abc123" }
-→ { "success": true, "original_uuid": "...", "void_uuid": "...", "status": "..." }
-```
-
-### `GET /public/receipt/:uuid`
-
-Public, unauthenticated. Streams the A-Cube receipt PDF straight through with `Content-Type: application/pdf` and `Content-Disposition: inline`. This is the URL encoded into the customer-facing QR code.
+Once a card capture succeeds the route always answers `200`: if the receipt fails afterwards, `hosted_invoice_url` is missing and `fiscal_error` says why. The card is charged at that point, so the app closes the items and tells staff to issue the receipt manually instead of charging again.
 
 ---
 
-## Payment flows
-
-**Card (Tap to Pay)**
+## Firestore data used by the backend
 
 ```
-app → /connection_token          → Terminal SDK connects
-app → /create_payment_intent     → client_secret
-     …SDK collects the card on-device…
-app → /capture_payment_intent    → capture + invoice + fiscal receipt → QR URL
+restaurants/{id}            name, address, city, province, country, vat_number, recipient_code,
+                            api_domain, default_vat_rate ("10"), tax_mode ("manual" | "stripe")
+restaurant_secrets/{id}     stripe_secret_key (encrypted), acube_email, acube_password (encrypted)
+restaurants/{id}/menuItems  ..., vatRate ("4" | "5" | "10" | "22")
+users/{uid}                 role, restaurantId, name
+fiscal_receipts/{uuid}      restaurant_id, created_at   (written by the backend)
 ```
 
-**Cash**
+To add a secret: `node scripts/encrypt-secret.js "sk_live_..."` and store the output in `restaurant_secrets/{id}`.
 
-```
-app → /cash_payment              → invoice (paid out of band) + fiscal receipt → QR URL
-```
-
-Both then land on `InvoiceQRCodeActivity`, which renders `hosted_invoice_url` as a QR code and stores it under `restaurants/{id}/tables/{tableId}/historyReceiptToday`.
-
----
-
-## Fiscalization
-
-`fiscalizeTransaction()` is the heart of the service:
-
-1. **Auth** — `getAcubeToken(email, password)` logs into A-Cube with the tenant's credentials (password decrypted with the same AES key). The token is cached for 23 h and refreshed 5 min before expiry.
-2. **Items** — each line becomes `{ description, quantity, unit_price (euros), vat_rate_code }`. The VAT rate is not taken from the menu directly: the routes run a **Stripe Tax calculation** per item (`tax_behavior: "inclusive"`) and use the returned `percentage_decimal`. Default is `"22"`.
-3. **Tip** — appended as a line `"Mancia / Tip"` with VAT code **`N2`** (not subject to VAT).
-4. **Payment kind** — `electronic_payment_amount` for card, `cash_payment_amount` for cash.
-5. **Create** — `POST {ACUBE_API_URL}/receipts` → returns a `uuid`.
-6. **Poll** — up to 15 attempts, 1 s apart, on `GET /receipts/{uuid}/details` until `status === 'ready'` and a `document_number` exists; then fetches the same endpoint with `Accept: application/pdf`.
-7. **Return** — `public_url = {backendUrl}/public/receipt/{uuid}`, plus `status: 'completed' | 'pending'`.
-
-If polling times out the call still succeeds with `status: 'pending'` — the QR code works as soon as A-Cube finishes, because the public route fetches live.
-
----
-
-## Encrypting a Stripe key
-
-`crypto.js` uses AES-256-CBC with a random IV, stored as `<iv-hex>:<ciphertext-hex>`. The same scheme protects `acube_password`.
-
-```bash
-node -e "require('dotenv').config(); console.log(require('./crypto').encrypt('sk_live_...'))"
-```
-
-Paste the output into `restaurants/{id}.stripe_secret_key`. Generate a fresh key with:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
-
-Rotating `ENCRYPTION_KEY` invalidates every stored secret — re-encrypt them all.
-
----
-
-## Firestore configuration
-
-Read by this service (written by the Android app / by hand):
-
-```
-fiscal_receipts/{receiptUuid}   # written by the backend
-  restaurant_id         # lets GET /public/receipt/:uuid log in with the right A-Cube account
-  created_at
-```
-
-```
-restaurants/{restaurantId}
-  name, address, city, province, country
-  vat_number            # sent as fiscal_id / business_vat
-  recipient_code
-  api_domain            # backend base URL the app should call
-  stripe_secret_key     # AES-encrypted
-  acube_email
-  acube_password        # AES-encrypted
-```
-
-Missing `stripe_secret_key`, `acube_email` or `acube_password` produces a `500` naming the specific field.
-
-**Stripe prerequisites per tenant account:**
-- Stripe Tax enabled (invoices are created with `automatic_tax: { enabled: true }`)
-- a product literally named **`Tip`** — tips fail hard without it
-- every menu item present as an active product with a price, since line items are matched by product **name**
+**Stripe Tax mode** (`tax_mode: "stripe"`) additionally needs Stripe Tax enabled, a product named `Tip`, and every menu item as an active Stripe product with the same name.
 
 ---
 
 ## Deployment
 
-Hosted on Render as a Node web service. Push to `main` on `github.com/Laraib2004/ordrino-backend` triggers a redeploy. Set all environment variables in the Render dashboard — `.env` is gitignored and not deployed.
+Render redeploys on every push to the default branch. Set the environment variables in the Render dashboard; `.env` is never deployed.
 
-On the free tier the instance sleeps; the first request after idle (usually `/connection_token`) can take several seconds. If reader connection times out in the app after a quiet period, that's why.
+This version changes the API contract, so roll out in this order:
+
+1. **Release the new app** (it sends the login token and still sends the old fields, so it works with the old backend).
+2. **Deploy this backend** with `PUBLIC_BASE_URL` set. Old app versions stop working from here on.
+3. **Move the secrets:** `node scripts/migrate-secrets.js` (dry run), then `--apply`.
+4. **Deploy the rules:** `firebase deploy --only firestore:rules --config firebase/firebase.json --project orderman-a6fda`.
+5. **Turn off public sign-up** in Firebase Authentication (staff accounts are created by the platform).
+
+On Render's free tier the instance sleeps; the first request after a quiet period can take several seconds.
 
 ---
 
-## Known issues
+## Known limitations
 
-Worth knowing before debugging — these are real, present in `server.js`:
-
-- **No authentication.** Any caller who knows a `restaurant_id` can mint connection tokens, create PaymentIntents, void receipts or rewrite the product catalogue, and `cors()` is wide open. Firebase ID-token verification on every route is the natural fix.
-- **Invoice line items are matched by product name** (`products.search({ query: "name:'…'" })`) even though the app already stores `prodId` on each menu item. Renaming or duplicating a product breaks payment; looking up by id would not.
-- **The `crypto` package in `dependencies`** is the deprecated npm placeholder, not Node's built-in module — the code correctly uses the built-in, so the dependency can be dropped.
-- **`package-lock.json` is gitignored** while the file exists locally, so deploys don't get reproducible installs.
+- Storno cancels the fiscal receipt only; card refunds are done in the Stripe dashboard.
+- Kitchen and bar share one ticket status; a mixed ticket marked "served" by the kitchen disappears for the bar too.
+- Prices on a receipt come from the bill on the phone (they may differ from today's menu price on purpose); the captured card amount is checked against them and mismatches are logged.

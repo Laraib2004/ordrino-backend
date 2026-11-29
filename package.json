@@ -1,10 +1,12 @@
 {
   "name": "stripe-terminal-backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Ordrino POS backend: payments, fiscal receipts",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js",
+    "test": "node --test test/",
+    "test:rules": "firebase emulators:exec --project demo-ordrino --config firebase/firebase.json --only firestore \"node --test firebase/\""
   },
   "keywords": [],
   "author": "",
@@ -12,11 +14,18 @@
   "type": "commonjs",
   "dependencies": {
     "axios": "^1.13.5",
-    "cors": "^2.8.5",
-    "crypto": "^1.0.1",
     "dotenv": "^17.2.4",
     "express": "^5.1.0",
+    "express-rate-limit": "^7.5.1",
     "firebase-admin": "^13.6.1",
+    "helmet": "^8.3.0",
     "stripe": "^18.3.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.10.0"
   }
 }
