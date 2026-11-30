@@ -72,6 +72,22 @@ Sign in with the email and the password chosen via the link. Then, from the home
    - waiters: "Tables and orders"
    - kitchen / bar / pizzeria: they see only their own orders.
 
+6. **Link the card devices to the receipts (required by law since 2026)** - within the deadline
+   (between the 6th and the last working day of the second month after the first card payment),
+   the restaurant owner, or their accountant, does this in the Agenzia delle Entrate portal:
+   - Open **Fatture e Corrispettivi** (sign in with SPID, CIE or CNS) -> **Corrispettivi** ->
+     **Gestione collegamenti**.
+   - In Ordrino: **Restaurant details -> POS link (Agenzia delle Entrate)** shows everything to type in:
+     acquirer (*Stripe Technology Europe, Limited*; if missing: *Estero*, tax code 97979220155),
+     the *numero di convenzionamento* (the Stripe account ID) and the serial number of **each phone**
+     that took card payments. **Copy** puts it all on the clipboard.
+   - Link each phone (and any own card terminal, e.g. Nexi: its data comes from the provider) to:
+     - the Epson printer's serial number (*matricola*), if the restaurant prints receipts on Epson, or
+     - the online receipt procedure, if it uses digital receipts (A-Cube). Ask A-Cube what exactly
+       to select in this case.
+   - **New phone, reset phone or Ordrino reinstalled = new serial number**: link it as well.
+     Check the list in Ordrino every month.
+
 Done. The restaurant can take orders and payments.
 
 ---
@@ -97,3 +113,5 @@ Done. The restaurant can take orders and payments.
 | "Card payments: Checking..." for a long time | The server was asleep. Wait a minute, tap **Try again**. |
 | Card payment refunded | Storno in the app cancels the fiscal receipt only. Refund the money in the restaurant's own Stripe dashboard. |
 | A dish should go to another station | Menu -> tap the dish -> change "Prepared by". |
+| Card payments but the POS link is missing | Fines up to 4,000 euro for unlinked devices, 100 euro per day with wrong electronic payment data. Do step 6 now; it only takes a few minutes per device. |
+| A waiter took the card on the own terminal but tapped **Cash** | The receipt says cash while the bank reports a card payment. Cancel the receipt (storno) and pay again with **Card**. |

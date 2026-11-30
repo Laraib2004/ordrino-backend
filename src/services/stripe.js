@@ -114,6 +114,23 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 		return { charges_enabled: account.charges_enabled, details_submitted: account.details_submitted };
 	}
 
+	/**
+	 * What a restaurant enters in the Agenzia delle Entrate portal to link its card readers to its
+	 * receipts (POS-RT link, required since 2026): Stripe's account id ("numero di convenzionamento")
+	 * and the serial number of each Tap to Pay phone. Every install of the app on a phone gets a new
+	 * serial, so only readers used since `sinceMs` are listed.
+	 */
+	async function posLinkDetails(restaurant, sinceMs) {
+		const { stripe, opts, connect } = ctx(restaurant);
+		const accountId = connect ? opts.stripeAccount : (await stripe.accounts.retrieve()).id;
+		const list = await stripe.terminal.readers.list({ limit: 100 }, opts);
+		const readers = list.data
+			.filter(r => r.serial_number && (r.last_seen_at || 0) >= sinceMs)
+			.sort((a, b) => (b.last_seen_at || 0) - (a.last_seen_at || 0))
+			.map(r => ({ serial_number: r.serial_number, device_type: r.device_type, last_seen_at: r.last_seen_at || null }));
+		return { account_id: accountId, readers };
+	}
+
 	// ---- tax_mode "stripe" only ----
 
 	async function anonymousCustomer(stripe, opts) {
@@ -223,7 +240,7 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 
 	return {
 		connectionToken, terminalLocation, createPaymentIntent, capturePaymentIntent,
-		createConnectedAccount, onboardingLink, accountStatus,
+		createConnectedAccount, onboardingLink, accountStatus, posLinkDetails,
 		recordInvoiceWithStripeTax, upsertProduct,
 	};
 }

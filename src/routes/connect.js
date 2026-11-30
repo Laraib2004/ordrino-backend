@@ -3,6 +3,8 @@ const signedToken = require('../lib/signedToken');
 const { HttpError } = require('../lib/errors');
 
 const LINK_TTL_SECONDS = 7 * 24 * 60 * 60;
+// Tap to Pay phones used in this period are listed for the POS link
+const POS_LINK_DAYS = 90;
 
 const page = (title, text) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
@@ -42,6 +44,19 @@ function connectRoutes({ restaurants, stripe, auth, publicBaseUrlOf, encryptionK
 			return res.json({ connected: false, legacy_key: restaurant.hasStripe, charges_enabled: restaurant.hasStripe });
 		}
 		res.json({ connected: true, ...(await stripe.accountStatus(restaurant.stripeAccountId)) });
+	});
+
+	// Data for linking the card readers to the receipts in the Agenzia delle Entrate portal
+	router.get('/connect/pos_link', requireStaff, requireRole('admin'), async (req, res) => {
+		const restaurant = await restaurants.load(req.staff.restaurantId);
+		if (!restaurant.stripeAccountId && !restaurant.hasStripe) return res.json({ stripe: false });
+		const since = Date.now() - POS_LINK_DAYS * 24 * 60 * 60 * 1000;
+		res.json({
+			stripe: true,
+			acquirer: 'Stripe Technology Europe, Limited',
+			acquirer_tax_code: '97979220155', // to enter by hand when Stripe is missing from the list
+			...(await stripe.posLinkDetails(restaurant, since)),
+		});
 	});
 
 	// Stripe sends the browser here when an onboarding link expired: make a fresh one

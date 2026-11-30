@@ -27,9 +27,18 @@ function fakeStripeClient(calls) {
 		return typeof result === 'function' ? result(...args) : result;
 	};
 	return {
-		accounts: { create: rec('accounts.create', { id: 'acct_new' }), retrieve: rec('accounts.retrieve', { charges_enabled: true, details_submitted: true }) },
+		accounts: { create: rec('accounts.create', { id: 'acct_new' }), retrieve: rec('accounts.retrieve', { id: 'acct_own', charges_enabled: true, details_submitted: true }) },
 		accountLinks: { create: rec('accountLinks.create', (p) => ({ url: `https://connect.stripe.test/${p.account}` })) },
 		terminal: {
+			readers: {
+				list: rec('readers.list', {
+					data: [
+						{ serial_number: 'old-install', device_type: 'mobile_phone_reader', last_seen_at: Date.now() - 200 * 86400000 },
+						{ serial_number: 'phone-a', device_type: 'mobile_phone_reader', last_seen_at: Date.now() - 86400000 },
+						{ serial_number: 'phone-b', device_type: 'mobile_phone_reader', last_seen_at: Date.now() - 60000 },
+					],
+				}),
+			},
 			connectionTokens: { create: rec('connectionTokens.create', { secret: 'pst_1' }) },
 			locations: { create: rec('locations.create', { id: 'tml_1' }) },
 		},
@@ -164,4 +173,26 @@ test('the Terminal location gets a two-letter country even when the restaurant s
 	const res = await call(app, 'POST', '/terminal_location', { token: 'token-waiter1', body: {} });
 	assert.equal(res.status, 200);
 	assert.equal(calls.find(c => c.name === 'locations.create').args[0].address.country, 'IT');
+});
+
+test('managers get the data for the POS link: account id and recently used Tap to Pay phones', async () => {
+	const { app, calls } = setup({ stripe_account_id: 'acct_r1' });
+	const res = await call(app, 'GET', '/connect/pos_link', { token: 'token-admin1' });
+	assert.equal(res.status, 200);
+	assert.equal(res.json.acquirer, 'Stripe Technology Europe, Limited');
+	assert.equal(res.json.account_id, 'acct_r1');
+	// Newest first; installs not used for 90 days are left out
+	assert.deepEqual(res.json.readers.map(r => r.serial_number), ['phone-b', 'phone-a']);
+	assert.deepEqual(calls.find(c => c.name === 'readers.list').args[1], { stripeAccount: 'acct_r1' });
+});
+
+test('POS link with an own Stripe key reads the account id from Stripe; waiters may not see it', async () => {
+	const { encrypt } = require('../src/lib/crypto');
+	const { app } = setup({ stripe_secret_key: encrypt('sk_test_own', KEY) });
+	const res = await call(app, 'GET', '/connect/pos_link', { token: 'token-admin1' });
+	assert.equal(res.json.account_id, 'acct_own');
+	const waiter = await call(app, 'GET', '/connect/pos_link', { token: 'token-waiter1' });
+	assert.equal(waiter.status, 403);
+	const none = setup();
+	assert.deepEqual((await call(none.app, 'GET', '/connect/pos_link', { token: 'token-admin1' })).json, { stripe: false });
 });
