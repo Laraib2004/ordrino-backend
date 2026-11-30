@@ -22,7 +22,7 @@ the printer prints the receipt and transmits it to the Agenzia delle Entrate. No
 
 | Brand | Example models | Network protocol | Status |
 |---|---|---|---|
-| Epson | FP-81 II RT, FP-90III RT | Fiscal ePOS-Print XML over HTTP | Built, tested with a simulator only - **test on a real printer first** |
+| Epson | FP-81 II RT, FP-90III RT | Fiscal ePOS-Print XML over HTTP | Built, checked against Epson's developer guides, tested with a simulator - **test on a real printer first** |
 | Custom | KUBE II RT, Q3X RT | Custom's own XML/LAN protocol | Needs Custom's protocol documentation |
 | RCH | Print!F RT | RCH proprietary protocol over TCP | Needs RCH documentation |
 | Olivetti | Nettuna, Form 200 RT | Olivetti protocol | Needs Olivetti documentation |
@@ -37,6 +37,22 @@ the printer prints the receipt and transmits it to the Agenzia delle Entrate. No
 **Code structure:** `EpsonFiscalPrinter` becomes one implementation of a `FiscalPrinter`
 interface (`printReceipt`, `checkStatus`, `voidReceipt`). The restaurant setting `receipt_mode`
 then names the brand (`epson`, `custom`, `rch`, ...). Adding a brand = one new class.
+
+**Checked against Epson's developer guides** (November 2026): "ePOS Fiscal Print Solution Development
+Guide" Rev. U and "EpsonFpMate Development Guide" Rev. 29, downloadable at scontrinosmart.it under
+FP-81 II > Documents. They are marked confidential: use them as reference, never copy them into this repo.
+- Matches: address `/cgi-bin/fpmate.cgi?devid=local_printer&timeout=...`, SOAP envelope, receipt
+  structure (`beginFiscalReceipt`, `printRecItem`, `printRecTotal`, `endFiscalReceipt`), attribute
+  names, decimal comma, card payment (`paymentType` 2, `index` 1), `queryPrinterStatus statusType="1"`,
+  and the `<response success code status>` answer. Sales send only the department and the price with
+  VAT; the printer calculates the VAT from the department, as the app does.
+- Fixed: cash payment used `index="0"` (valid cash indexes are 1-5); the printer error code is
+  `PRINTER ERROR` with a space; `EPTR_REC_EMPTY` also means cover open or printer offline;
+  `LAN_TIME_OUT` handled like `FP_NO_ANSWER` (the receipt may be half processed, so the app asks staff).
+- Possible later: the success answer carries `fiscalReceiptNumber`, `zRepNumber` and `serialNumber`,
+  which could be saved in the receipt history. The guides also list `beginTraining` / `endTraining`;
+  how training mode behaves on RT models must be checked with the dealer before relying on it.
+- For the tax adviser: which VAT nature (N1-N6) the tips department must have.
 
 **Still missing for Epson:** storno (void) from the app (today: on the printer itself), reading the
 receipt number back from the printer into the receipt history.
