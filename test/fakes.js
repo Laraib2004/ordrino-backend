@@ -1,5 +1,13 @@
 // In-memory stand-ins for Firestore, Firebase Auth and the HTTP clients.
 
+// Like the real Firestore: an undefined value anywhere in a write is an error
+function rejectUndefined(value, field = '') {
+	if (value === undefined) throw new Error(`Cannot use "undefined" as a Firestore value (found in field "${field}")`);
+	if (value && typeof value === 'object') {
+		for (const [key, inner] of Object.entries(value)) rejectUndefined(inner, field ? `${field}.${key}` : key);
+	}
+}
+
 function fakeDb(initial = {}) {
 	const docs = new Map(Object.entries(initial)); // "collection/id" -> data
 	const docRef = (path) => ({
@@ -8,7 +16,10 @@ function fakeDb(initial = {}) {
 			const data = docs.get(path);
 			return { exists: data !== undefined, data: () => data, get: (f) => data && data[f] };
 		},
-		async set(data, opts) { docs.set(path, opts && opts.merge ? { ...(docs.get(path) || {}), ...data } : { ...data }); },
+		async set(data, opts) {
+			rejectUndefined(data);
+			docs.set(path, opts && opts.merge ? { ...(docs.get(path) || {}), ...data } : { ...data });
+		},
 		async delete() { docs.delete(path); },
 	});
 	// Top-level collections only; enough for users.where('restaurantId', '==', id)

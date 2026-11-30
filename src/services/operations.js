@@ -20,6 +20,15 @@ function validId(id) {
 	return id;
 }
 
+// Firestore rejects undefined values, and answers like { invoice_pdf: undefined } are common
+function withoutUndefined(value) {
+	if (Array.isArray(value)) return value.map(withoutUndefined);
+	if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+	return Object.fromEntries(Object.entries(value)
+		.filter(([, inner]) => inner !== undefined)
+		.map(([key, inner]) => [key, withoutUndefined(inner)]));
+}
+
 function createOperationService({ db, admin, now = () => Date.now() }) {
 	const ref = (id) => db.collection('payment_operations').doc(id);
 
@@ -59,7 +68,7 @@ function createOperationService({ db, admin, now = () => Date.now() }) {
 	}
 
 	async function save(id, fields) {
-		await ref(id).set({ ...fields, updated_at: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+		await ref(id).set({ ...withoutUndefined(fields), updated_at: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
 	}
 
 	async function finish(id, result) {
