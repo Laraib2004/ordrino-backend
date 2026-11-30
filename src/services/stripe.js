@@ -32,7 +32,8 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 	function ctx(restaurant) {
 		const access = restaurant.stripeAccess();
 		if (access.accountId) return { stripe: platform(), opts: { stripeAccount: access.accountId }, connect: true };
-		return { stripe: stripeFactory(access.secretKey), opts: {}, connect: false };
+		// No request options at all: stripe-node rejects an empty {} as "Unknown arguments"
+		return { stripe: stripeFactory(access.secretKey), opts: undefined, connect: false };
 	}
 
 	async function connectionToken(restaurant) {

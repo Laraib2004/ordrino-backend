@@ -34,12 +34,16 @@ function setup({ restaurant = {}, stripe = fakeStripeService() } = {}) {
 	return { app, db, http, stripe };
 }
 
-async function call(app, method, path, { token, body } = {}) {
+async function call(app, method, path, { token, body, language } = {}) {
 	const server = app.listen(0);
 	try {
 		const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
 			method,
-			headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+			headers: {
+				'Content-Type': 'application/json',
+				...(token ? { Authorization: `Bearer ${token}` } : {}),
+				...(language ? { 'Accept-Language': language } : {}),
+			},
 			body: body ? JSON.stringify(body) : undefined,
 		});
 		const text = await res.text();
@@ -60,6 +64,16 @@ test('payment routes reject requests without a login', async () => {
 	const { app } = setup();
 	const res = await call(app, 'POST', '/cash_payment', { body: { items } });
 	assert.equal(res.status, 401);
+});
+
+test('messages for staff come in the language of the phone', async () => {
+	const { app } = setup();
+	const german = await call(app, 'POST', '/cash_payment', { body: { items }, language: 'de-DE,de;q=0.9' });
+	assert.equal(german.json.error, 'Bitte melde dich erneut an.');
+	const italian = await call(app, 'POST', '/cash_payment', { body: { items }, language: 'it' });
+	assert.equal(italian.json.error, 'Accedi di nuovo.');
+	const other = await call(app, 'POST', '/cash_payment', { body: { items }, language: 'fr' });
+	assert.equal(other.json.error, 'Please sign in again.');
 });
 
 test('staff cannot act for another restaurant', async () => {

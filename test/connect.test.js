@@ -8,9 +8,24 @@ const { fakeDb, fakeAdmin, fakeAuth } = require('./fakes');
 const KEY = 'c'.repeat(64);
 const config = { encryptionKey: KEY, publicBaseUrl: 'https://api.example', stripePlatformKey: 'sk_platform', platformFeeBps: 100 };
 
+// Like stripe-node: after the params, an object must be a real request-options hash
+// ({ stripeAccount, idempotencyKey, ... }); an empty {} is "Unknown arguments".
+const OPTION_KEYS = ['stripeAccount', 'idempotencyKey', 'apiVersion', 'maxNetworkRetries', 'timeout'];
+function checkArgs(args) {
+	const objects = args.filter(a => a && typeof a === 'object');
+	if (objects.length < 2) return;
+	const options = objects[objects.length - 1];
+	const keys = Object.keys(options);
+	if (keys.length === 0 || !keys.every(k => OPTION_KEYS.includes(k))) throw new Error('Stripe: Unknown arguments');
+}
+
 // A Stripe client that records every call with its request options
 function fakeStripeClient(calls) {
-	const rec = (name, result) => async (...args) => { calls.push({ name, args }); return typeof result === 'function' ? result(...args) : result; };
+	const rec = (name, result) => async (...args) => {
+		checkArgs(args);
+		calls.push({ name, args });
+		return typeof result === 'function' ? result(...args) : result;
+	};
 	return {
 		accounts: { create: rec('accounts.create', { id: 'acct_new' }), retrieve: rec('accounts.retrieve', { charges_enabled: true, details_submitted: true }) },
 		accountLinks: { create: rec('accountLinks.create', (p) => ({ url: `https://connect.stripe.test/${p.account}` })) },
@@ -101,7 +116,7 @@ test('restaurants with their own key keep working, without a platform fee', asyn
 	await call(app, 'POST', '/create_payment_intent', { token: 'token-waiter1', body: { amount: 2500 } });
 	assert.ok(calls.some(c => c.name === 'client' && c.args[0] === 'sk_own'));
 	const [params, opts] = calls.find(c => c.name === 'paymentIntents.create').args;
-	assert.deepEqual(opts, {});
+	assert.equal(opts, undefined); // stripe-node rejects an empty {}
 	assert.equal(params.application_fee_amount, undefined);
 });
 
@@ -128,4 +143,17 @@ test('signed tokens expire and detect tampering', () => {
 	assert.equal(signedToken.verify(token.slice(0, -2) + 'xx', KEY), null);
 	assert.equal(signedToken.verify(signedToken.sign({ rid: 'r1' }, KEY, -1), KEY), null);
 	assert.equal(signedToken.verify(token, 'd'.repeat(64)), null);
+});
+
+test('a restaurant with its own Stripe key takes card payments (no empty request options)', async () => {
+	const { encrypt } = require('../src/lib/crypto');
+	const { app, calls } = setup({ stripe_secret_key: encrypt('sk_test_own', KEY) });
+	const token = await call(app, 'POST', '/connection_token', { token: 'token-waiter1' });
+	assert.equal(token.status, 200);
+	assert.equal(token.json.secret, 'pst_1');
+	const intent = await call(app, 'POST', '/create_payment_intent', {
+		token: 'token-waiter1', body: { amount: 1000, operation_id: 'op-own-key-0000000001' },
+	});
+	assert.equal(intent.status, 200);
+	assert.deepEqual(calls.find(c => c.name === 'client').args, ['sk_test_own']);
 });

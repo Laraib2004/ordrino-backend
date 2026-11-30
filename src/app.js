@@ -3,6 +3,7 @@ const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { HttpError } = require('./lib/errors');
+const { localizeResponses } = require('./lib/i18n');
 const { createAuthMiddleware, requireRole } = require('./middleware/auth');
 const { createRestaurantService } = require('./services/restaurants');
 const { createAcubeService } = require('./services/acube');
@@ -29,6 +30,7 @@ function createApp({ config, db, auth, admin, services = {} }) {
 	app.disable('x-powered-by');
 	app.use(helmet());
 	app.use(express.json({ limit: '100kb' }));
+	app.use(localizeResponses);
 	// No CORS headers on purpose: only the Android app calls this API, never a browser page.
 
 	const apiLimiter = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false });
