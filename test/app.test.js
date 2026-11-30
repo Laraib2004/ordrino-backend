@@ -90,6 +90,19 @@ test('cash payment uses the VAT set on the menu, the stored VAT number and no St
 	assert.equal(receipt.cash_payment_amount, 13.5);
 });
 
+test('a card paid on the restaurant\'s own terminal is a cash-free electronic receipt without Stripe', async () => {
+	const { app, http, stripe } = setup();
+	const res = await call(app, 'POST', '/cash_payment', {
+		token: 'token-waiter1', body: { items, payment_method: 'card' },
+	});
+	assert.equal(res.status, 200);
+	assert.deepEqual(stripe.calls, []);
+	const receipt = http.calls.find(c => c.url === 'https://acube.test/receipts').body;
+	assert.equal(receipt.electronic_payment_amount, 12);
+	assert.equal(receipt.cash_payment_amount, undefined);
+	assert.match(receipt.transaction_id, /^card-/);
+});
+
 test('stripe tax mode still books a Stripe invoice', async () => {
 	const { app, stripe } = setup({ restaurant: { tax_mode: 'stripe' } });
 	const res = await call(app, 'POST', '/cash_payment', { token: 'token-waiter1', body: { items } });

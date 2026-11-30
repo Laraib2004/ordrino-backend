@@ -83,7 +83,10 @@ function paymentRoutes({ restaurants, stripe, acube, publicBaseUrlOf, requireSta
 		});
 	});
 
+	// Cash, or a card paid on the restaurant's own terminal (payment_method "card", e.g. Nexi):
+	// no Stripe involved, only the fiscal receipt.
 	router.post('/cash_payment', async (req, res) => {
+		const paidByCard = req.body.payment_method === 'card';
 		const items = validate.items(req.body.items);
 		const tipCents = validate.cents(req.body.tip_amount_cents ?? 0, 'tip_amount_cents', { max: validate.MAX_TIP_CENTS });
 		const restaurant = await restaurants.load(req.staff.restaurantId);
@@ -91,18 +94,19 @@ function paymentRoutes({ restaurants, stripe, acube, publicBaseUrlOf, requireSta
 		restaurant.acubeCredentials();
 
 		await applyMenuVat(restaurant, items);
-		let transactionRef = `cash-${crypto.randomUUID()}`;
+		let transactionRef = `${paidByCard ? 'card' : 'cash'}-${crypto.randomUUID()}`;
 		let invoicePdf;
 		if (usesStripeTax(restaurant.settings)) {
 			const invoice = await stripe.recordInvoiceWithStripeTax(restaurant, {
-				items, tipCents, currency: 'eur', paymentType: 'cash', paidOutOfBand: true,
+				items, tipCents, currency: 'eur', paymentType: paidByCard ? 'terminal' : 'cash', paidOutOfBand: true,
 			});
 			transactionRef = invoice.id;
 			invoicePdf = invoice.invoice_pdf;
 		}
 
 		const receipt = await acube.issueReceipt({
-			restaurant, items, tipCents, paymentType: 'cash', transactionRef, publicBaseUrl: publicBaseUrlOf(req),
+			restaurant, items, tipCents, paymentType: paidByCard ? 'electronic' : 'cash', transactionRef,
+			publicBaseUrl: publicBaseUrlOf(req),
 		});
 		res.json({
 			success: true,
