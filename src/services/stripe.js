@@ -18,6 +18,10 @@ function searchValue(value) {
 	return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+function countryCode(country) {
+	return /^[A-Za-z]{2}$/.test(country || '') ? country.toUpperCase() : 'IT';
+}
+
 function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = (key) => require('stripe')(key) } = {}) {
 	let platformClient;
 	const platform = () => {
@@ -52,7 +56,8 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 		}
 		const location = await stripe.terminal.locations.create({
 			display_name: s.name || 'Ristorante',
-			address: { line1: s.address, city: s.city, postal_code: s.postal_code, state: s.province, country: s.country || 'IT' },
+			// Stripe wants a two-letter country code; older restaurants have "Italy"
+			address: { line1: s.address, city: s.city, postal_code: s.postal_code, state: s.province, country: countryCode(s.country) },
 		}, opts);
 		await saveLocationId(location.id);
 		return location.id;

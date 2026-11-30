@@ -157,3 +157,11 @@ test('a restaurant with its own Stripe key takes card payments (no empty request
 	assert.equal(intent.status, 200);
 	assert.deepEqual(calls.find(c => c.name === 'client').args, ['sk_test_own']);
 });
+
+test('the Terminal location gets a two-letter country even when the restaurant says "Italy"', async () => {
+	const { app, db, calls } = setup({ stripe_account_id: 'acct_r1' });
+	db.docs.set('restaurants/r1', { ...db.docs.get('restaurants/r1'), country: 'Italy' });
+	const res = await call(app, 'POST', '/terminal_location', { token: 'token-waiter1', body: {} });
+	assert.equal(res.status, 200);
+	assert.equal(calls.find(c => c.name === 'locations.create').args[0].address.country, 'IT');
+});

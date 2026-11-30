@@ -26,6 +26,10 @@ const MESSAGES = {
 		de: 'Kartenzahlungen sind noch nicht eingerichtet. Der Manager kann sie unter „Restaurantdaten“ einrichten.',
 		it: 'I pagamenti con carta non sono ancora configurati. Il responsabile può configurarli in "Dati del ristorante".',
 	},
+	'Please fill in the street, postcode and city in "Restaurant details" first.': {
+		de: 'Bitte trage zuerst Straße, Postleitzahl und Ort unter „Restaurantdaten“ ein.',
+		it: 'Inserisci prima via, CAP e città in "Dati del ristorante".',
+	},
 	'Card payments are already set up with a Stripe key.': {
 		de: 'Kartenzahlungen sind bereits mit einem Stripe-Schlüssel eingerichtet.',
 		it: 'I pagamenti con carta sono già configurati con una chiave Stripe.',
