@@ -7,6 +7,7 @@ const { createAuthMiddleware, requireRole } = require('./middleware/auth');
 const { createRestaurantService } = require('./services/restaurants');
 const { createAcubeService } = require('./services/acube');
 const { createStripeService } = require('./services/stripe');
+const { createOperationService } = require('./services/operations');
 const { paymentRoutes } = require('./routes/payments');
 const { receiptRoutes } = require('./routes/receipts');
 const { productRoutes } = require('./routes/products');
@@ -19,6 +20,7 @@ function createApp({ config, db, auth, admin, services = {} }) {
 	const stripe = services.stripe || createStripeService({
 		platformKey: config.stripePlatformKey, platformFeeBps: config.platformFeeBps,
 	});
+	const operations = services.operations || createOperationService({ db, admin });
 	const authMiddleware = services.authMiddleware || createAuthMiddleware({ auth, db });
 	const { requireStaff } = authMiddleware;
 
@@ -41,7 +43,7 @@ function createApp({ config, db, auth, admin, services = {} }) {
 	app.use(apiLimiter, connectRoutes({
 		restaurants, stripe, auth, publicBaseUrlOf, encryptionKey: config.encryptionKey, requireStaff, requireRole,
 	}));
-	app.use(apiLimiter, paymentRoutes({ restaurants, stripe, acube, publicBaseUrlOf, requireStaff, requireRole }));
+	app.use(apiLimiter, paymentRoutes({ restaurants, stripe, acube, operations, publicBaseUrlOf, requireStaff, requireRole }));
 
 	app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 

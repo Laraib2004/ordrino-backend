@@ -57,8 +57,12 @@ function createAcubeService({ db, admin, config, http = axios, sleep = (ms) => n
 	/**
 	 * Issues a receipt. Never throws: payment routes call this after money has moved, so a
 	 * failure is reported as { success: false, error } and the sale still completes.
+	 *
+	 * { unknown: true } means the request reached A-Cube's side but no answer came back: the
+	 * receipt may exist, so it must NOT be issued again automatically.
+	 * onCreated(uuid) runs as soon as A-Cube confirmed the receipt, before waiting for "ready".
 	 */
-	async function issueReceipt({ restaurant, items, tipCents, paymentType, transactionRef, publicBaseUrl }) {
+	async function issueReceipt({ restaurant, items, tipCents, paymentType, transactionRef, publicBaseUrl, onCreated }) {
 		try {
 			const authToken = await token(restaurant.acubeCredentials());
 			const lines = receiptLines(items, tipCents, restaurant.settings);
@@ -72,11 +76,24 @@ function createAcubeService({ db, admin, config, http = axios, sleep = (ms) => n
 				[paymentType === 'electronic' ? 'electronic_payment_amount' : 'cash_payment_amount']: totalCents / 100,
 			};
 
-			const created = await http.post(`${config.acubeApiUrl}/receipts`, payload, {
-				headers: authHeaders(authToken), timeout: HTTP_TIMEOUT_MS,
-			});
+			let created;
+			try {
+				created = await http.post(`${config.acubeApiUrl}/receipts`, payload, {
+					headers: authHeaders(authToken), timeout: HTTP_TIMEOUT_MS,
+				});
+			} catch (error) {
+				if (error.response) throw error; // A-Cube answered with an error: nothing was created
+				console.error(`A-Cube did not answer for ${transactionRef}:`, error.message);
+				return {
+					success: false,
+					unknown: true,
+					error: 'A-Cube did not answer, so it is not known whether the receipt was issued. '
+						+ 'Check the A-Cube dashboard before issuing it again.',
+				};
+			}
 			const uuid = created.data.uuid;
 			await rememberOwner(uuid, restaurant.id);
+			if (onCreated) await onCreated(uuid, `${publicBaseUrl}/public/receipt/${uuid}`);
 
 			let documentNumber = null;
 			for (let i = 0; i < POLL_ATTEMPTS && !documentNumber; i++) {

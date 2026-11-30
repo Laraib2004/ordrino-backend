@@ -23,7 +23,14 @@ function fakeDb(initial = {}) {
 			},
 		}),
 	});
-	return { docs, collection };
+	// Tests run one request at a time, so a transaction is just its reads and writes in order
+	async function runTransaction(fn) {
+		return fn({
+			get: (ref) => ref.get(),
+			set: (ref, data, opts) => { ref.set(data, opts); },
+		});
+	}
+	return { docs, collection, runTransaction };
 }
 
 const fakeAdmin = { firestore: { FieldValue: { serverTimestamp: () => 'now' } } };

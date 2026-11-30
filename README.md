@@ -88,6 +88,8 @@ npm start
 
 CI (`.github/workflows/ci.yml`) runs both test suites and `npm audit` on every push and pull request.
 
+To try the whole system on your computer without live data (Firebase emulators, stand-ins for A-Cube and an Epson printer, test logins), see [docs/LOCAL-TESTING.md](docs/LOCAL-TESTING.md). What it takes to connect other printers, card terminals and POS systems: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+
 ---
 
 ## API

@@ -57,7 +57,8 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 		return location.id;
 	}
 
-	async function createPaymentIntent(restaurant, amountCents, currency) {
+	// idempotencyKey: the same key returns the same PaymentIntent instead of creating a second one
+	async function createPaymentIntent(restaurant, amountCents, currency, idempotencyKey) {
 		const { stripe, opts, connect } = ctx(restaurant);
 		const fee = connect ? Math.round(amountCents * platformFeeBps / 10000) : 0;
 		return stripe.paymentIntents.create({
@@ -67,17 +68,19 @@ function createStripeService({ platformKey, platformFeeBps = 0, stripeFactory = 
 			capture_method: 'manual',
 			metadata: { restaurant_id: restaurant.id },
 			...(fee > 0 ? { application_fee_amount: fee } : {}),
-		}, opts);
+		}, idempotencyKey ? { ...opts, idempotencyKey } : opts);
 	}
 
-	async function capturePaymentIntent(restaurant, paymentIntentId) {
+	async function capturePaymentIntent(restaurant, paymentIntentId, idempotencyKey) {
 		const { stripe, opts } = ctx(restaurant);
 		const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, opts);
 		// A payment from another restaurant on the same Stripe account must not be captured here
 		if (intent.metadata && intent.metadata.restaurant_id && intent.metadata.restaurant_id !== restaurant.id) {
 			throw new HttpError(403, 'This payment belongs to another restaurant.');
 		}
-		return stripe.paymentIntents.capture(paymentIntentId, {}, opts);
+		// Captured by an earlier request whose answer was lost
+		if (intent.status === 'succeeded') return intent;
+		return stripe.paymentIntents.capture(paymentIntentId, {}, idempotencyKey ? { ...opts, idempotencyKey } : opts);
 	}
 
 	// ---- Stripe Connect onboarding ----
