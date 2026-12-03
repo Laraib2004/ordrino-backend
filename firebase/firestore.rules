@@ -58,7 +58,7 @@ service cloud.firestore {
       allow update: if isAdmin(rid) && changesOnly([
         'name', 'address', 'postal_code', 'city', 'province', 'country', 'vat_number', 'recipient_code',
         'default_vat_rate', 'lastMenuUpdate',
-        'receipt_mode', 'card_mode', 'epson_printer_ip', 'epson_departments'
+        'receipt_mode', 'card_mode', 'epson_printer_ip', 'epson_departments', 'quick_notes'
       ]);
       allow create, delete: if false;
 

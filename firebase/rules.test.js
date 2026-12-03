@@ -3,6 +3,8 @@ const test = require('node:test');
 const fs = require('fs');
 const path = require('path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
+const firestore = require('firebase/compat/app').default.firestore;
+require('firebase/compat/firestore');
 
 let env;
 const as = (uid) => env.authenticatedContext(uid).firestore();
@@ -65,6 +67,11 @@ test('only admins edit the menu, tables and restaurant details', async () => {
 	await assertFails(as('waiter1').doc('restaurants/r1/tables/t9').set({ number: 9 }));
 	await assertSucceeds(as('admin1').doc('restaurants/r1').update({ default_vat_rate: '10' }));
 	await assertFails(as('waiter1').doc('restaurants/r1').update({ default_vat_rate: '4' }));
+	// Quick notes for the waiters (e.g. the flavours), set or reset to the defaults
+	await assertSucceeds(as('admin1').doc('restaurants/r1').update({ quick_notes: ['Hot', 'Mild'], name: 'Trattoria' }));
+	await assertSucceeds(as('admin1').doc('restaurants/r1').update({ quick_notes: firestore.FieldValue.delete() }));
+	await assertFails(as('waiter1').doc('restaurants/r1').update({ quick_notes: ['Free beer'] }));
+	await assertFails(as('admin2').doc('restaurants/r1').update({ quick_notes: ['Hot'] }));
 	// The backend URL receives login tokens: not even an admin may redirect it
 	await assertFails(as('admin1').doc('restaurants/r1').update({ api_domain: 'https://evil.example' }));
 });
