@@ -67,6 +67,11 @@ test/                         API and unit tests (node:test)
 | `ENCRYPTION_KEY` | yes | 64 hex characters; boot fails otherwise |
 | `STRIPE_SECRET_KEY` | for card payments | Ordrino's Stripe **platform** key (Stripe Connect enabled) |
 | `PLATFORM_FEE_BPS` | no | Ordrino's fee per card payment in basis points (100 = 1%), default 0 |
+| `SUMUP_AFFILIATE_KEY` | for SumUp | Ordrino's SumUp affiliate key, sent with every SumUp payment (one key for all restaurants) |
+| `SUMUP_CLIENT_ID`, `SUMUP_CLIENT_SECRET` | for "Connect with SumUp" | Ordrino's SumUp OAuth app; without them only API keys can be used |
+| `SUMUP_OAUTH_SCOPES` | no | scopes requested at the SumUp login, default `user.profile_readonly transactions.history readers.read readers.write payments` |
+| `SUMUP_APP_ID` | no | app id of the affiliate key, default `com.ordrino.orderman` |
+| `SUMUP_API_URL` | no | defaults to `https://api.sumup.com` |
 | `PUBLIC_BASE_URL` | in production | base URL printed in receipt QR codes, e.g. `https://ordrino-backend.onrender.com` |
 | `NODE_ENV` | no | `production` uses the live A-Cube login host |
 | `ACUBE_API_URL` | no | defaults to the A-Cube sandbox; set `https://api.acubeapi.com` when going live |
@@ -107,6 +112,18 @@ All app routes take JSON and need the `Authorization` header. Amounts are cents.
 | `POST /terminal_location` | – | `{ location_id }` (created once from the address) |
 | `POST /connect/onboarding` | – | `{ url }` Stripe-hosted onboarding page (admin) |
 | `GET /connect/status` | – | `{ connected, charges_enabled, details_submitted }` (admin) |
+| `GET /connect/pos_link` | – | Stripe details and Tap to Pay serials for the AdE POS link (admin) |
+| `POST /sumup/oauth/start` | – | `{ url }` SumUp login page, "Connect with SumUp" (admin) |
+| `GET /sumup/oauth/callback` | `?code&state` | SumUp sends the manager's browser here; stores the tokens (public, signed state) |
+| `POST /sumup/setup` | `{ api_key }` | `{ merchant_code, name, paired }` connect with an API key instead (admin) |
+| `POST /sumup/pair` | `{ pairing_code }` | `{ paired, status, model }` pairs the Solo showing that code (admin) |
+| `GET /sumup/status` | – | `{ configured, connected_by, oauth_available, merchant_code, paired, online, state }` (admin) |
+| `POST /sumup/disconnect` | – | removes every SumUp secret (admin) |
+| `POST /sumup/checkout` | `{ amount, operation_id }` | `{ status: "pending" }` shows the amount on the Solo |
+| `GET /sumup/checkout/:id` | – | `{ status: "pending" \| "successful" \| "failed", amount, transaction_code }`, asked from SumUp |
+| `POST /sumup/checkout/:id/cancel` | – | cancels while the Solo still waits for the card |
+| `POST /sumup/webhook` | `?t=` | SumUp's notice; only a hint, the result is fetched from SumUp (public, signed link) |
+| `GET /operations/:id` | – | what happened to a payment whose answer got lost |
 | `GET /staff`, `POST /staff`, `DELETE /staff/:uid` | `{ name, email, password, role }` | staff of the caller's restaurant (admin) |
 | `GET /public/receipt/:uuid` | – | the receipt PDF (public) |
 | `GET /health` | – | `{ ok: true }` |
@@ -123,7 +140,12 @@ Once a card capture succeeds the route always answers `200`: if the receipt fail
 restaurants/{id}            name, address, postal_code, city, province, country, vat_number, recipient_code,
                             api_domain, default_vat_rate ("10"), tax_mode ("manual" | "stripe")
 restaurant_secrets/{id}     stripe_account_id, stripe_location_id (Stripe Connect),
-                            stripe_secret_key (legacy, encrypted), acube_email, acube_password (encrypted)
+                            stripe_secret_key (legacy, encrypted), acube_email, acube_password (encrypted),
+                            sumup_merchant_code, sumup_reader_id, and either sumup_refresh_token,
+                            sumup_access_token (encrypted), sumup_access_expires_at ("Connect with SumUp")
+                            or sumup_api_key (encrypted)
+payment_operations/{id}     one-time payment codes (see src/services/operations.js); kind "sumup" adds
+                            sumup_client_transaction_id, sumup_status, sumup_transaction_code
 restaurants/{id}/menuItems  ..., vatRate ("4" | "5" | "10" | "22")
 users/{uid}                 role, restaurantId, name
 fiscal_receipts/{uuid}      restaurant_id, created_at   (written by the backend)

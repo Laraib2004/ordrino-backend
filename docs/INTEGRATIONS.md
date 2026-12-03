@@ -69,8 +69,18 @@ an order prints that station's ticket (with notes in bold).
 | Option | How | Status |
 |---|---|---|
 | Stripe Tap to Pay | The phone is the reader | Built |
-| Own terminal, manual | Waiter types the amount on the Nexi/bank terminal, taps "approved" | Built, works with every terminal |
-| Own terminal, automatic | The app sends the amount to the terminal over the network | Not built |
+| Own terminal, manual | Waiter types the amount on the Nexi/bank/Flatpay terminal, taps "approved" | Built, works with every terminal; the phone needs no NFC |
+| SumUp Solo | The amount goes to the terminal through SumUp's Cloud API; SumUp reports the result | Built and tested with Virtual Solo (Dec 2026), see below |
+| Other terminals, automatic | The app sends the amount to the terminal over the network | Not built, see below |
+
+**SumUp Solo (card_mode `sumup`):** the manager connects the restaurant's SumUp account and pairs
+the Solo with the code it shows; waiters just tap Card. The bill closes only when SumUp itself
+reports the payment as successful. Two ways to connect:
+- **"Connect with SumUp" (OAuth, preferred):** built, but SumUp must first enable the scopes
+  `readers.read`, `readers.write` and `payments` for Ordrino's OAuth app (they currently answer
+  `invalid_scope`; requested from SumUp developer support, Dec 2026). Scopes are set with
+  `SUMUP_OAUTH_SCOPES`, no code change needed.
+- **API key:** the manager pastes a key from their SumUp developer settings. Works today.
 
 **Automatic amount, the options:**
 - **Italian ECR protocol** ("Protocollo 17"): the way Italian tills talk to bank terminals
@@ -79,7 +89,11 @@ an order prints that station's ticket (with notes in bold).
   (usually given by the acquirer or terminal maker on request) and a test terminal. 1-2 weeks.
 - **Nexi SmartPOS (Android terminals):** Ordrino could run on the terminal itself and call the
   Nexi payment app through Nexi's developer SDK. Needs Nexi's developer program.
-- **SumUp / Satispay:** public developer SDKs/APIs; integrate only if pilots use them.
+- **Flatpay:** no public developer documentation found; asked Flatpay whether they offer an API
+  or ECR integration (Dec 2026).
+- **Nexi:** the XPay sandbox is for online payments only, not terminals. Asked Nexi for the
+  SmartPOS SDK or the Protocollo 17 specification and a test terminal (Dec 2026).
+- **Satispay:** public API; integrate only if pilots use it.
 
 Do one of these only when a pilot restaurant actually uses it, so it can be tested for real.
 
@@ -111,5 +125,5 @@ Effort can only be estimated after seeing that interface.
 1. Test Epson on a real printer at a pilot restaurant (half a day on site).
 2. Kitchen printers (ESC/POS) - cheap and asked for often.
 3. The fiscal printer brand the pilots actually own.
-4. Automatic card terminal amount, for the acquirer the pilots actually use.
+4. Automatic card terminal amount, for the acquirer the pilots actually use (SumUp done).
 5. POS integrations only with a concrete restaurant and vendor interface in hand.
