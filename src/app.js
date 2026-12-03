@@ -9,11 +9,13 @@ const { createRestaurantService } = require('./services/restaurants');
 const { createAcubeService } = require('./services/acube');
 const { createStripeService } = require('./services/stripe');
 const { createOperationService } = require('./services/operations');
+const { createSumupService } = require('./services/sumup');
 const { paymentRoutes } = require('./routes/payments');
 const { receiptRoutes } = require('./routes/receipts');
 const { productRoutes } = require('./routes/products');
 const { connectRoutes } = require('./routes/connect');
 const { staffRoutes } = require('./routes/staff');
+const { sumupRoutes } = require('./routes/sumup');
 
 function createApp({ config, db, auth, admin, services = {} }) {
 	const restaurants = services.restaurants || createRestaurantService({ db, encryptionKey: config.encryptionKey });
@@ -22,6 +24,7 @@ function createApp({ config, db, auth, admin, services = {} }) {
 		platformKey: config.stripePlatformKey, platformFeeBps: config.platformFeeBps,
 	});
 	const operations = services.operations || createOperationService({ db, admin });
+	const sumup = services.sumup || createSumupService({ config });
 	const authMiddleware = services.authMiddleware || createAuthMiddleware({ auth, db });
 	const { requireStaff } = authMiddleware;
 
@@ -44,6 +47,10 @@ function createApp({ config, db, auth, admin, services = {} }) {
 	app.use(apiLimiter, staffRoutes({ db, auth, requireStaff, requireRole, onStaffRemoved: authMiddleware.forget }));
 	app.use(apiLimiter, connectRoutes({
 		restaurants, stripe, auth, publicBaseUrlOf, encryptionKey: config.encryptionKey, requireStaff, requireRole,
+	}));
+	// Before the payment routes: those require a login for every request, SumUp's webhook has none
+	app.use(apiLimiter, sumupRoutes({
+		restaurants, sumup, operations, encryptionKey: config.encryptionKey, publicBaseUrlOf, requireStaff, requireRole, publicLimiter,
 	}));
 	app.use(apiLimiter, paymentRoutes({ restaurants, stripe, acube, operations, publicBaseUrlOf, requireStaff, requireRole }));
 

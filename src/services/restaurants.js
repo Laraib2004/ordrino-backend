@@ -6,6 +6,7 @@
 //                          stripe_location_id  Terminal location in that account
 //                          stripe_secret_key   legacy: the restaurant's own encrypted key
 //                          acube_email, acube_password
+//                          sumup_api_key (encrypted), sumup_merchant_code, sumup_reader_id
 //
 // Older restaurants still keep the secrets on the public document; they are read from
 // there until scripts/migrate-secrets.js has moved them.
@@ -38,6 +39,22 @@ function createRestaurantService({ db, encryptionKey }) {
 			stripeLocationId: secrets.stripe_location_id || null,
 			hasStripe: Boolean(secrets.stripe_account_id || secrets.stripe_secret_key),
 			hasAcube: Boolean(secrets.acube_email && secrets.acube_password),
+			sumupMerchantCode: secrets.sumup_api_key ? secrets.sumup_merchant_code || null : null,
+			sumupReaderId: secrets.sumup_api_key ? secrets.sumup_reader_id || null : null,
+			/** The restaurant's SumUp account and, unless pairing, its paired terminal. */
+			sumupAccess({ needReader = true } = {}) {
+				if (!secrets.sumup_api_key || !secrets.sumup_merchant_code) {
+					throw notConfigured('SumUp is not set up yet. The manager can set it up in "Restaurant details".');
+				}
+				if (needReader && !secrets.sumup_reader_id) {
+					throw notConfigured('No SumUp terminal is paired yet. The manager can pair it in "Restaurant details".');
+				}
+				return {
+					apiKey: decrypt(secrets.sumup_api_key, encryptionKey),
+					merchantCode: secrets.sumup_merchant_code,
+					readerId: secrets.sumup_reader_id || null,
+				};
+			},
 			/**
 			 * How to reach this restaurant's Stripe account:
 			 * { accountId } through the platform (Stripe Connect), or { secretKey } for

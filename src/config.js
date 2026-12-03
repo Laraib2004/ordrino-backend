@@ -16,6 +16,10 @@ function loadConfig(env = process.env) {
 		encryptionKey: env.ENCRYPTION_KEY,
 		// Ordrino's own Stripe platform key (Stripe Connect); restaurants never hand over keys
 		stripePlatformKey: env.STRIPE_SECRET_KEY || null,
+		// SumUp Solo terminals: Ordrino's affiliate key, required for every payment
+		sumupApiUrl: env.SUMUP_API_URL || 'https://api.sumup.com',
+		sumupAffiliateKey: env.SUMUP_AFFILIATE_KEY || null,
+		sumupAppId: env.SUMUP_APP_ID || 'com.ordrino.orderman',
 		// Optional platform fee on card payments, in basis points (100 = 1%)
 		platformFeeBps: Math.max(0, Number(env.PLATFORM_FEE_BPS) || 0),
 		// The service-account JSON itself (Render), or a path to the key file (local development)

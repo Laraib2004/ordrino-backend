@@ -38,6 +38,58 @@ const MESSAGES = {
 		de: 'Steuerbelege sind für dieses Restaurant nicht eingerichtet (kein A-Cube-Konto).',
 		it: 'Gli scontrini fiscali non sono configurati per questo ristorante (nessun account A-Cube).',
 	},
+	'The SumUp terminal is still busy with another payment. Finish or cancel it on the terminal, then try again.': {
+		de: 'Das SumUp-Terminal ist noch mit einer anderen Zahlung beschäftigt. Schließe sie am Terminal ab oder brich sie ab und versuche es dann noch einmal.',
+		it: 'Il terminale SumUp è ancora occupato con un altro pagamento. Completalo o annullalo sul terminale, poi riprova.',
+	},
+	'The SumUp terminal is offline. Switch it on and connect it to the internet, then try again.': {
+		de: 'Das SumUp-Terminal ist offline. Schalte es ein und verbinde es mit dem Internet, dann versuche es noch einmal.',
+		it: 'Il terminale SumUp è offline. Accendilo e collegalo a internet, poi riprova.',
+	},
+	'SumUp payments are not set up correctly on the server (affiliate key).': {
+		de: 'SumUp-Zahlungen sind auf dem Server nicht richtig eingerichtet (Affiliate-Schlüssel).',
+		it: 'I pagamenti SumUp non sono configurati correttamente sul server (chiave affiliate).',
+	},
+	'SumUp did not accept the API key. The manager can enter it again in "Restaurant details".': {
+		de: 'SumUp hat den API-Schlüssel nicht akzeptiert. Der Manager kann ihn unter „Restaurantdaten“ neu eingeben.',
+		it: 'SumUp non ha accettato la chiave API. Il responsabile può reinserirla in "Dati del ristorante".',
+	},
+	'SumUp terminal not found. The manager can pair it again in "Restaurant details".': {
+		de: 'SumUp-Terminal nicht gefunden. Der Manager kann es unter „Restaurantdaten“ neu koppeln.',
+		it: 'Terminale SumUp non trovato. Il responsabile può associarlo di nuovo in "Dati del ristorante".',
+	},
+	'SumUp did not accept the request.': {
+		de: 'SumUp hat die Anfrage nicht akzeptiert.',
+		it: 'SumUp non ha accettato la richiesta.',
+	},
+	'SumUp did not answer. Please try again.': {
+		de: 'SumUp hat nicht geantwortet. Bitte versuche es noch einmal.',
+		it: 'SumUp non ha risposto. Riprova.',
+	},
+	'This SumUp account has no merchant code.': {
+		de: 'Dieses SumUp-Konto hat keinen Händlercode.',
+		it: 'Questo account SumUp non ha un codice esercente.',
+	},
+	'SumUp is not set up yet. The manager can set it up in "Restaurant details".': {
+		de: 'SumUp ist noch nicht eingerichtet. Der Manager kann es unter „Restaurantdaten“ einrichten.',
+		it: 'SumUp non è ancora configurato. Il responsabile può configurarlo in "Dati del ristorante".',
+	},
+	'No SumUp terminal is paired yet. The manager can pair it in "Restaurant details".': {
+		de: 'Es ist noch kein SumUp-Terminal gekoppelt. Der Manager kann es unter „Restaurantdaten“ koppeln.',
+		it: 'Nessun terminale SumUp è ancora associato. Il responsabile può associarlo in "Dati del ristorante".',
+	},
+	'The pairing code has 8 or 9 letters and numbers.': {
+		de: 'Der Kopplungscode hat 8 oder 9 Buchstaben und Ziffern.',
+		it: 'Il codice di associazione ha 8 o 9 lettere e numeri.',
+	},
+	'No terminal is waiting with this code. Check the code on the terminal (it is valid for 5 minutes) and try again.': {
+		de: 'Kein Terminal wartet auf diesen Code. Prüfe den Code am Terminal (er gilt 5 Minuten) und versuche es noch einmal.',
+		it: 'Nessun terminale è in attesa con questo codice. Controlla il codice sul terminale (vale 5 minuti) e riprova.',
+	},
+	'Payment not found.': {
+		de: 'Zahlung nicht gefunden.',
+		it: 'Pagamento non trovato.',
+	},
 	'Could not log in to the fiscal receipt service (A-Cube).': {
 		de: 'Anmeldung beim Belegdienst (A-Cube) fehlgeschlagen.',
 		it: 'Accesso al servizio scontrini (A-Cube) non riuscito.',
