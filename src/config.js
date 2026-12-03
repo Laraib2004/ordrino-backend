@@ -20,6 +20,10 @@ function loadConfig(env = process.env) {
 		sumupApiUrl: env.SUMUP_API_URL || 'https://api.sumup.com',
 		sumupAffiliateKey: env.SUMUP_AFFILIATE_KEY || null,
 		sumupAppId: env.SUMUP_APP_ID || 'com.ordrino.orderman',
+		// "Connect with SumUp": Ordrino's OAuth app (SumUp > Developer settings > OAuth apps)
+		sumupClientId: env.SUMUP_CLIENT_ID || null,
+		sumupClientSecret: env.SUMUP_CLIENT_SECRET || null,
+		sumupOauthScopes: env.SUMUP_OAUTH_SCOPES || null,
 		// Optional platform fee on card payments, in basis points (100 = 1%)
 		platformFeeBps: Math.max(0, Number(env.PLATFORM_FEE_BPS) || 0),
 		// The service-account JSON itself (Render), or a path to the key file (local development)

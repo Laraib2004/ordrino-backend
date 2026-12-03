@@ -6,14 +6,25 @@
 //                          stripe_location_id  Terminal location in that account
 //                          stripe_secret_key   legacy: the restaurant's own encrypted key
 //                          acube_email, acube_password
-//                          sumup_api_key (encrypted), sumup_merchant_code, sumup_reader_id
+//                          sumup_merchant_code, sumup_reader_id, and either
+//                            sumup_refresh_token, sumup_access_token (encrypted), sumup_access_expires_at
+//                            ("Connect with SumUp", preferred) or sumup_api_key (encrypted)
 //
 // Older restaurants still keep the secrets on the public document; they are read from
 // there until scripts/migrate-secrets.js has moved them.
 const { HttpError, notConfigured } = require('../lib/errors');
-const { decrypt } = require('../lib/crypto');
+const { encrypt, decrypt } = require('../lib/crypto');
 
 const SECRET_FIELDS = ['stripe_secret_key', 'acube_email', 'acube_password'];
+
+// Firestore fields for SumUp OAuth tokens, encrypted like every other secret
+function sumupTokenFields(tokens, encryptionKey) {
+	return {
+		sumup_access_token: encrypt(tokens.accessToken, encryptionKey),
+		sumup_refresh_token: encrypt(tokens.refreshToken, encryptionKey),
+		sumup_access_expires_at: tokens.expiresAt,
+	};
+}
 
 function createRestaurantService({ db, encryptionKey }) {
 	const secretsRef = (restaurantId) => db.collection('restaurant_secrets').doc(restaurantId);
@@ -32,6 +43,8 @@ function createRestaurantService({ db, encryptionKey }) {
 			delete settings[field]; // never let a secret travel further with the public settings
 		}
 
+		const sumupConnected = Boolean(secrets.sumup_refresh_token || secrets.sumup_api_key);
+
 		return {
 			id: restaurantId,
 			settings,
@@ -39,20 +52,29 @@ function createRestaurantService({ db, encryptionKey }) {
 			stripeLocationId: secrets.stripe_location_id || null,
 			hasStripe: Boolean(secrets.stripe_account_id || secrets.stripe_secret_key),
 			hasAcube: Boolean(secrets.acube_email && secrets.acube_password),
-			sumupMerchantCode: secrets.sumup_api_key ? secrets.sumup_merchant_code || null : null,
-			sumupReaderId: secrets.sumup_api_key ? secrets.sumup_reader_id || null : null,
+			sumupMerchantCode: sumupConnected ? secrets.sumup_merchant_code || null : null,
+			sumupReaderId: sumupConnected ? secrets.sumup_reader_id || null : null,
+			sumupConnectedBy: secrets.sumup_refresh_token ? 'oauth' : secrets.sumup_api_key ? 'api_key' : null,
 			/** The restaurant's SumUp account and, unless pairing, its paired terminal. */
 			sumupAccess({ needReader = true } = {}) {
-				if (!secrets.sumup_api_key || !secrets.sumup_merchant_code) {
+				if (!sumupConnected || !secrets.sumup_merchant_code) {
 					throw notConfigured('SumUp is not set up yet. The manager can set it up in "Restaurant details".');
 				}
 				if (needReader && !secrets.sumup_reader_id) {
 					throw notConfigured('No SumUp terminal is paired yet. The manager can pair it in "Restaurant details".');
 				}
+				const access = { merchantCode: secrets.sumup_merchant_code, readerId: secrets.sumup_reader_id || null };
+				if (!secrets.sumup_refresh_token) return { ...access, apiKey: decrypt(secrets.sumup_api_key, encryptionKey) };
 				return {
-					apiKey: decrypt(secrets.sumup_api_key, encryptionKey),
-					merchantCode: secrets.sumup_merchant_code,
-					readerId: secrets.sumup_reader_id || null,
+					...access,
+					cacheKey: restaurantId,
+					oauth: {
+						refreshToken: decrypt(secrets.sumup_refresh_token, encryptionKey),
+						accessToken: secrets.sumup_access_token ? decrypt(secrets.sumup_access_token, encryptionKey) : null,
+						expiresAt: secrets.sumup_access_expires_at || 0,
+					},
+					// Renewed tokens are kept, so the next request doesn't renew again
+					saveTokens: (tokens) => saveSecrets(restaurantId, sumupTokenFields(tokens, encryptionKey)),
 				};
 			},
 			/**
@@ -90,4 +112,4 @@ function createRestaurantService({ db, encryptionKey }) {
 	return { load, saveSecrets, menuVatRates };
 }
 
-module.exports = { createRestaurantService, SECRET_FIELDS };
+module.exports = { createRestaurantService, sumupTokenFields, SECRET_FIELDS };

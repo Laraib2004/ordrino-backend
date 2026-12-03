@@ -2,17 +2,26 @@ const express = require('express');
 const validate = require('../lib/validate');
 const signedToken = require('../lib/signedToken');
 const { encrypt } = require('../lib/crypto');
-const { HttpError, badRequest } = require('../lib/errors');
+const { HttpError, badRequest, notConfigured } = require('../lib/errors');
 const { validId } = require('../services/operations');
+const { sumupTokenFields } = require('../services/restaurants');
+const { page } = require('../lib/page');
 
 // SumUp keeps sending results for a while; a payment is long over after a day
 const WEBHOOK_TTL_SECONDS = 24 * 60 * 60;
+// Time the manager has to log in at SumUp
+const CONNECT_TTL_SECONDS = 60 * 60;
+
+// Fields that end a restaurant's SumUp connection (both ways of connecting)
+const NO_SUMUP = {
+	sumup_api_key: null, sumup_refresh_token: null, sumup_access_token: null, sumup_access_expires_at: null,
+};
 
 /**
  * Card payments on a SumUp Solo terminal (card_mode "sumup").
  *
- * Setup (manager): enter the restaurant's SumUp API key, then pair the terminal with the code it
- * shows. Payment (waiter): /sumup/checkout shows the amount on the terminal; the app then asks
+ * Setup (manager): "Connect with SumUp" (log in at SumUp and allow Ordrino; /sumup/oauth/*) or an
+ * API key (/sumup/setup), then pair the terminal with the code it shows. Payment (waiter): /sumup/checkout shows the amount on the terminal; the app then asks
  * /sumup/checkout/:id until it is "successful" or "failed" and closes the bill like a payment on
  * the restaurant's own terminal. The result always comes from SumUp itself, never from the app
  * or the webhook body, so nobody can mark a bill as paid by calling us.
@@ -28,15 +37,59 @@ function sumupRoutes({ restaurants, sumup, operations, encryptionKey, publicBase
 	router.post('/sumup/setup', ...manager, async (req, res) => {
 		const apiKey = validate.text(req.body.api_key, 'api_key', { max: 300 });
 		const restaurant = await restaurants.load(req.staff.restaurantId);
-		const account = await sumup.merchant(apiKey);
+		const account = await sumup.merchant({ apiKey });
 		const sameAccount = restaurant.sumupMerchantCode === account.merchantCode;
 		await restaurants.saveSecrets(restaurant.id, {
+			...NO_SUMUP,
 			sumup_api_key: encrypt(apiKey, encryptionKey),
 			sumup_merchant_code: account.merchantCode,
 			// A terminal belongs to one SumUp account: another account needs pairing again
 			sumup_reader_id: sameAccount ? restaurant.sumupReaderId : null,
 		});
 		res.json({ merchant_code: account.merchantCode, name: account.name, paired: Boolean(sameAccount && restaurant.sumupReaderId) });
+	});
+
+	const redirectUriOf = (req) => `${publicBaseUrlOf(req)}/sumup/oauth/callback`;
+
+	// Manager taps "Connect with SumUp": returns SumUp's login page to open in the browser
+	router.post('/sumup/oauth/start', ...manager, async (req, res) => {
+		if (!sumup.oauthConfigured()) throw notConfigured('Connecting with SumUp is not available yet. Use an API key instead.');
+		const state = signedToken.sign({ rid: req.staff.restaurantId, purpose: 'sumup' }, encryptionKey, CONNECT_TTL_SECONDS);
+		res.json({ url: sumup.authorizeUrl({ redirectUri: redirectUriOf(req), state }) });
+	});
+
+	// SumUp sends the manager's browser back here after the login
+	router.get('/sumup/oauth/callback', publicLimiter, async (req, res) => {
+		const payload = signedToken.verify(req.query.state, encryptionKey);
+		if (!payload || payload.purpose !== 'sumup') {
+			return res.status(400).send(page('Link expired', 'Please open "Restaurant details" in Ordrino and tap "Connect with SumUp" again.'));
+		}
+		if (req.query.error || !req.query.code) {
+			return res.send(page('Not connected', 'SumUp was not connected. You can try again from "Restaurant details" in Ordrino.'));
+		}
+		const restaurant = await restaurants.load(payload.rid);
+		let account;
+		try {
+			const tokens = await sumup.exchangeCode(String(req.query.code), redirectUriOf(req));
+			account = await sumup.merchant({ oauth: tokens });
+			const sameAccount = restaurant.sumupMerchantCode === account.merchantCode;
+			await restaurants.saveSecrets(restaurant.id, {
+				...NO_SUMUP,
+				...sumupTokenFields(tokens, encryptionKey),
+				sumup_merchant_code: account.merchantCode,
+				sumup_reader_id: sameAccount ? restaurant.sumupReaderId : null,
+			});
+		} catch (error) {
+			console.error('SumUp connect failed:', error.message);
+			return res.status(502).send(page('Not connected', 'SumUp could not be connected. Please try again from "Restaurant details" in Ordrino.'));
+		}
+		res.send(page('SumUp connected', `Your SumUp account ${account.name || account.merchantCode} is connected. You can close this page, go back to Ordrino and pair your terminal.`));
+	});
+
+	// Removes the SumUp access; the restaurant's SumUp account itself is not touched
+	router.post('/sumup/disconnect', ...manager, async (req, res) => {
+		await restaurants.saveSecrets(req.staff.restaurantId, { ...NO_SUMUP, sumup_merchant_code: null, sumup_reader_id: null });
+		res.json({ connected: false });
 	});
 
 	router.post('/sumup/pair', ...manager, async (req, res) => {
@@ -57,8 +110,12 @@ function sumupRoutes({ restaurants, sumup, operations, encryptionKey, publicBase
 
 	router.get('/sumup/status', ...manager, async (req, res) => {
 		const restaurant = await restaurants.load(req.staff.restaurantId);
-		if (!restaurant.sumupMerchantCode) return res.json({ configured: false, paired: false });
-		const answer = { configured: true, merchant_code: restaurant.sumupMerchantCode, paired: Boolean(restaurant.sumupReaderId) };
+		const oauthAvailable = sumup.oauthConfigured();
+		if (!restaurant.sumupMerchantCode) return res.json({ configured: false, paired: false, oauth_available: oauthAvailable });
+		const answer = {
+			configured: true, connected_by: restaurant.sumupConnectedBy, oauth_available: oauthAvailable,
+			merchant_code: restaurant.sumupMerchantCode, paired: Boolean(restaurant.sumupReaderId),
+		};
 		if (answer.paired) {
 			try {
 				const status = await sumup.readerStatus(restaurant.sumupAccess());

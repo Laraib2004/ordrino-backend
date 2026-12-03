@@ -12,16 +12,34 @@ const OP = 'op-0123456789abcdef';
 const baseConfig = {
 	encryptionKey: KEY, publicBaseUrl: 'https://api.example',
 	sumupApiUrl: 'https://sumup.test', sumupAffiliateKey: 'aff-key', sumupAppId: 'com.ordrino.orderman',
+	sumupClientId: 'cid', sumupClientSecret: 'csecret',
 };
 
 // SumUp's API as far as Ordrino uses it. `transaction` is what SumUp reports for a payment.
+// OAuth: code "good-code" gives access token at-1 / refresh token rt-1; renewing rt-1 gives at-2
+// until `revoked` (the restaurant removed Ordrino's access in SumUp).
 function fakeSumupHttp() {
-	const state = { calls: [], transaction: null, checkoutError: null };
+	const state = { calls: [], transaction: null, checkoutError: null, revoked: false };
 	state.request = async ({ method, url, data, headers }) => {
 		const path = url.replace('https://sumup.test', '');
 		state.calls.push({ method, path, data, auth: headers.Authorization });
 		const fail = (status, body) => { const e = new Error('http'); e.response = { status, data: body }; throw e; };
-		if (headers.Authorization !== 'Bearer sup_sk_good') fail(401, { error_code: 'NOT_AUTHORIZED' });
+		if (method === 'POST' && path === '/token') {
+			const form = new URLSearchParams(data);
+			if (form.get('client_id') !== 'cid' || form.get('client_secret') !== 'csecret') fail(401, { error: 'invalid_client' });
+			if (form.get('grant_type') === 'authorization_code' && form.get('code') === 'good-code'
+				&& form.get('redirect_uri') === 'https://api.example/sumup/oauth/callback') {
+				return { data: { access_token: 'at-1', refresh_token: 'rt-1', expires_in: 3599, token_type: 'Bearer' } };
+			}
+			if (form.get('grant_type') === 'refresh_token' && form.get('refresh_token') === 'rt-1' && !state.revoked) {
+				return { data: { access_token: 'at-2', expires_in: 3599, token_type: 'Bearer' } };
+			}
+			fail(400, { error: 'invalid_grant' });
+		}
+		const valid = ['Bearer sup_sk_good', 'Bearer at-1', 'Bearer at-2'];
+		if (!valid.includes(headers.Authorization) || (state.revoked && headers.Authorization !== 'Bearer sup_sk_good')) {
+			fail(401, { error_code: 'NOT_AUTHORIZED' });
+		}
 		if (path === '/v0.1/me') return { data: { merchant_profile: { merchant_code: 'MC123', doing_business_as: { business_name: 'Trattoria SumUp' } } } };
 		if (method === 'POST' && path === '/v0.1/merchants/MC123/readers') {
 			if (data.pairing_code !== 'ABCD1234') fail(404, { detail: 'no pending reader' });
@@ -71,7 +89,10 @@ async function call(app, method, path, { token, body } = {}) {
 			headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
 			body: body ? JSON.stringify(body) : undefined,
 		});
-		return { status: res.status, json: await res.json().catch(() => undefined) };
+		const text = await res.text();
+		let json;
+		try { json = JSON.parse(text); } catch (e) { json = undefined; }
+		return { status: res.status, json, text };
 	} finally {
 		server.close();
 	}
@@ -104,7 +125,9 @@ test('the manager pairs the terminal with the code it shows', async () => {
 	assert.equal(db.docs.get('restaurant_secrets/r1').sumup_reader_id, 'rdr_1');
 
 	const status = await call(app, 'GET', '/sumup/status', { token: 'token-admin1' });
-	assert.deepEqual(status.json, { configured: true, merchant_code: 'MC123', paired: true, online: true, state: 'IDLE' });
+	assert.deepEqual(status.json, {
+		configured: true, connected_by: 'api_key', oauth_available: true, merchant_code: 'MC123', paired: true, online: true, state: 'IDLE',
+	});
 });
 
 test('a payment shows the amount on the terminal once, and only SumUp can mark it paid', async () => {
@@ -183,4 +206,89 @@ test('the webhook refuses links that were not signed by us', async () => {
 	assert.equal((await call(app, 'POST', '/sumup/webhook?t=forged', { body: {} })).status, 400);
 	const otherKey = signedToken.sign({ rid: 'r1', op: OP }, 'e'.repeat(64), 60);
 	assert.equal((await call(app, 'POST', `/sumup/webhook?t=${otherKey}`, { body: {} })).status, 400);
+});
+
+const oauthState = (rid = 'r1') => signedToken.sign({ rid, purpose: 'sumup' }, KEY, 600);
+
+test('"Connect with SumUp" sends the manager to SumUp and stores the tokens encrypted', async () => {
+	const { app, db } = setup({ secrets: { sumup_api_key: encrypt('sup_sk_good', KEY), sumup_merchant_code: 'MC123', sumup_reader_id: 'rdr_1' } });
+	assert.equal((await call(app, 'POST', '/sumup/oauth/start', { token: 'token-waiter1' })).status, 403);
+	const start = await call(app, 'POST', '/sumup/oauth/start', { token: 'token-admin1' });
+	const url = new URL(start.json.url);
+	assert.equal(url.origin + url.pathname, 'https://sumup.test/authorize');
+	assert.equal(url.searchParams.get('client_id'), 'cid');
+	assert.equal(url.searchParams.get('redirect_uri'), 'https://api.example/sumup/oauth/callback');
+	assert.match(url.searchParams.get('scope'), /readers\.write/);
+	const state = url.searchParams.get('state');
+	assert.equal(signedToken.verify(state, KEY).rid, 'r1');
+
+	// SumUp sends the browser back with a code
+	const back = await call(app, 'GET', `/sumup/oauth/callback?code=good-code&state=${encodeURIComponent(state)}`);
+	assert.equal(back.status, 200);
+	assert.match(back.text, /SumUp connected/);
+	const stored = db.docs.get('restaurant_secrets/r1');
+	assert.equal(decrypt(stored.sumup_refresh_token, KEY), 'rt-1');
+	assert.equal(decrypt(stored.sumup_access_token, KEY), 'at-1');
+	assert.equal(stored.sumup_api_key, null); // the pasted key is replaced
+	assert.equal(stored.sumup_reader_id, 'rdr_1'); // same SumUp account: the terminal stays paired
+
+	const status = await call(app, 'GET', '/sumup/status', { token: 'token-admin1' });
+	assert.equal(status.json.connected_by, 'oauth');
+});
+
+test('the SumUp login link only works for the restaurant that started it', async () => {
+	const { app, db } = setup();
+	const forged = await call(app, 'GET', '/sumup/oauth/callback?code=good-code&state=forged');
+	assert.equal(forged.status, 400);
+	const otherPurpose = signedToken.sign({ rid: 'r1' }, KEY, 600); // e.g. a Stripe link
+	assert.equal((await call(app, 'GET', `/sumup/oauth/callback?code=good-code&state=${otherPurpose}`)).status, 400);
+	// The manager pressed "Deny" at SumUp
+	const denied = await call(app, 'GET', `/sumup/oauth/callback?error=access_denied&state=${oauthState()}`);
+	assert.match(denied.text, /Not connected/);
+	assert.equal(db.docs.get('restaurant_secrets/r1').sumup_refresh_token, undefined);
+});
+
+test('an expired access token is renewed once and kept', async () => {
+	const { app, db, http } = setup({
+		secrets: {
+			sumup_refresh_token: encrypt('rt-1', KEY), sumup_access_token: encrypt('at-1', KEY), sumup_access_expires_at: 1,
+			sumup_merchant_code: 'MC123', sumup_reader_id: 'rdr_1',
+		},
+	});
+	const res = await call(app, 'POST', '/sumup/checkout', { token: 'token-waiter1', body: { amount: 1000, operation_id: OP } });
+	assert.equal(res.status, 200);
+	assert.equal(http.calls.filter(c => c.path === '/token').length, 1);
+	assert.equal(http.calls.find(c => c.path.endsWith('/checkout')).auth, 'Bearer at-2');
+	const stored = db.docs.get('restaurant_secrets/r1');
+	assert.equal(decrypt(stored.sumup_access_token, KEY), 'at-2');
+	assert.equal(decrypt(stored.sumup_refresh_token, KEY), 'rt-1'); // SumUp sent no new one: keep it
+	assert.ok(stored.sumup_access_expires_at > Date.now());
+
+	// The next request uses the stored token without renewing
+	await call(app, 'GET', `/sumup/checkout/${OP}`, { token: 'token-waiter1' });
+	assert.equal(http.calls.filter(c => c.path === '/token').length, 1);
+});
+
+test('when the restaurant removes Ordrino in SumUp, staff are told to connect again', async () => {
+	const { app, http } = setup({
+		secrets: { sumup_refresh_token: encrypt('rt-1', KEY), sumup_access_expires_at: 1, sumup_merchant_code: 'MC123', sumup_reader_id: 'rdr_1' },
+	});
+	http.revoked = true;
+	const res = await call(app, 'POST', '/sumup/checkout', { token: 'token-waiter1', body: { amount: 1000, operation_id: OP } });
+	assert.equal(res.status, 409);
+	assert.match(res.json.error, /connect SumUp again/);
+	assert.equal(http.calls.filter(c => c.path.endsWith('/checkout')).length, 0);
+});
+
+test('disconnecting removes every SumUp secret, and without the OAuth app only API keys work', async () => {
+	const { app, db } = setup({ secrets: paired() });
+	assert.equal((await call(app, 'POST', '/sumup/disconnect', { token: 'token-admin1' })).status, 200);
+	const stored = db.docs.get('restaurant_secrets/r1');
+	for (const field of ['sumup_api_key', 'sumup_refresh_token', 'sumup_access_token', 'sumup_merchant_code', 'sumup_reader_id']) {
+		assert.equal(stored[field], null, field);
+	}
+	assert.equal((await call(app, 'GET', '/sumup/status', { token: 'token-admin1' })).json.configured, false);
+
+	const noOauth = setup({ config: { sumupClientId: null } });
+	assert.equal((await call(noOauth.app, 'POST', '/sumup/oauth/start', { token: 'token-admin1' })).status, 409);
 });

@@ -86,6 +86,14 @@ const MESSAGES = {
 		de: 'Kein Terminal wartet auf diesen Code. Prüfe den Code am Terminal (er gilt 5 Minuten) und versuche es noch einmal.',
 		it: 'Nessun terminale è in attesa con questo codice. Controlla il codice sul terminale (vale 5 minuti) e riprova.',
 	},
+	'Ordrino no longer has access to the SumUp account. The manager can connect SumUp again in "Restaurant details".': {
+		de: 'Ordrino hat keinen Zugriff mehr auf das SumUp-Konto. Der Manager kann SumUp unter „Restaurantdaten“ neu verbinden.',
+		it: 'Ordrino non ha più accesso all\'account SumUp. Il responsabile può ricollegare SumUp in "Dati del ristorante".',
+	},
+	'Connecting with SumUp is not available yet. Use an API key instead.': {
+		de: 'Die Verbindung mit SumUp ist noch nicht verfügbar. Verwende stattdessen einen API-Schlüssel.',
+		it: 'Il collegamento con SumUp non è ancora disponibile. Usa invece una chiave API.',
+	},
 	'Payment not found.': {
 		de: 'Zahlung nicht gefunden.',
 		it: 'Pagamento non trovato.',

@@ -1,16 +1,11 @@
 const express = require('express');
 const signedToken = require('../lib/signedToken');
 const { HttpError } = require('../lib/errors');
+const { page } = require('../lib/page');
 
 const LINK_TTL_SECONDS = 7 * 24 * 60 * 60;
 // Tap to Pay phones used in this period are listed for the POS link
 const POS_LINK_DAYS = 90;
-
-const page = (title, text) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
-<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;
-font-size:1.25rem;line-height:1.5;color:#111827}h1{color:#1A4F8B}</style></head>
-<body><h1>${title}</h1><p>${text}</p></body></html>`;
 
 /**
  * Stripe Connect onboarding: a manager connects the restaurant's own Stripe account to Ordrino
