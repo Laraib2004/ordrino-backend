@@ -58,6 +58,10 @@ const MESSAGES = {
 		de: 'SumUp-Terminal nicht gefunden. Der Manager kann es unter „Restaurantdaten“ neu koppeln.',
 		it: 'Terminale SumUp non trovato. Il responsabile può associarlo di nuovo in "Dati del ristorante".',
 	},
+	'This test terminal (Virtual Solo) only works with a SumUp test account. Use a real SumUp Solo with this account.': {
+		de: 'Dieses Testterminal (Virtual Solo) funktioniert nur mit einem SumUp-Testkonto. Verwende mit diesem Konto ein echtes SumUp Solo.',
+		it: 'Questo terminale di prova (Virtual Solo) funziona solo con un account SumUp di prova. Con questo account usa un vero SumUp Solo.',
+	},
 	'SumUp did not accept the request.': {
 		de: 'SumUp hat die Anfrage nicht akzeptiert.',
 		it: 'SumUp non ha accettato la richiesta.',

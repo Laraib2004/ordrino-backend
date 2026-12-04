@@ -21,6 +21,7 @@ const ERRORS = {
 	READER_OFFLINE: [409, 'The SumUp terminal is offline. Switch it on and connect it to the internet, then try again.'],
 	INVALID_AFFILIATE_KEY: [500, 'SumUp payments are not set up correctly on the server (affiliate key).'],
 };
+const SANDBOX_READER = [400, 'This test terminal (Virtual Solo) only works with a SumUp test account. Use a real SumUp Solo with this account.'];
 const ACCESS_ENDED = [409, 'Ordrino no longer has access to the SumUp account. The manager can connect SumUp again in "Restaurant details".'];
 
 function createSumupService({ config, http = axios, now = () => Date.now() }) {
@@ -35,13 +36,14 @@ function createSumupService({ config, http = axios, now = () => Date.now() }) {
 		const errors = Array.isArray(data.errors) ? data.errors[0] : data.errors;
 		const type = (errors && errors.type) || data.error_code || data.type;
 		if (ERRORS[type]) return new HttpError(...ERRORS[type]);
+		if (/virtual-solo/i.test(data.title || data.detail || '')) return new HttpError(...SANDBOX_READER);
 		console.error('SumUp request failed:', status, JSON.stringify(data).slice(0, 300));
 		if (status === 401 || status === 403) {
 			if (access && access.oauth) return new HttpError(...ACCESS_ENDED);
 			return new HttpError(409, 'SumUp did not accept the API key. The manager can enter it again in "Restaurant details".');
 		}
 		if (status === 404) return new HttpError(404, 'SumUp terminal not found. The manager can pair it again in "Restaurant details".');
-		if (status >= 400 && status < 500) return new HttpError(400, 'SumUp did not accept the request.', data);
+		if (status >= 400 && status < 500) return new HttpError(400, 'SumUp did not accept the request.');
 		return new HttpError(502, 'SumUp did not answer. Please try again.');
 	}
 

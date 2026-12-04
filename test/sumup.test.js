@@ -42,6 +42,7 @@ function fakeSumupHttp() {
 		}
 		if (path === '/v0.1/me') return { data: { merchant_profile: { merchant_code: 'MC123', doing_business_as: { business_name: 'Trattoria SumUp' } } } };
 		if (method === 'POST' && path === '/v0.1/merchants/MC123/readers') {
+			if (data.pairing_code === 'VIRT1234') fail(400, { type: 'https://developer.sumup.com/problem/bad-request', status: 400, title: 'Cannot pair virtual-solo with non-sandbox merchant account' });
 			if (data.pairing_code !== 'ABCD1234') fail(404, { detail: 'no pending reader' });
 			return { data: { id: 'rdr_1', status: 'paired', device: { model: 'virtual-solo' } } };
 		}
@@ -118,6 +119,10 @@ test('the manager pairs the terminal with the code it shows', async () => {
 	const wrong = await call(app, 'POST', '/sumup/pair', { token: 'token-admin1', body: { pairing_code: 'ZZZZ9999' } });
 	assert.equal(wrong.status, 400);
 	assert.match(wrong.json.error, /No terminal is waiting with this code/);
+	const virtual = await call(app, 'POST', '/sumup/pair', { token: 'token-admin1', body: { pairing_code: 'VIRT1234' } });
+	assert.equal(virtual.status, 400);
+	assert.match(virtual.json.error, /only works with a SumUp test account/);
+	assert.equal(virtual.json.details, undefined);
 
 	const res = await call(app, 'POST', '/sumup/pair', { token: 'token-admin1', body: { pairing_code: 'abcd1234' } });
 	assert.equal(res.status, 200);
