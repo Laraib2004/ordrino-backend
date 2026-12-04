@@ -93,6 +93,15 @@ service cloud.firestore {
         allow delete: if isFloor(rid) || (isPreparer(rid) && resource.data.status == 'Served');
       }
 
+      // Change slips for tickets already printed (TicketChanges): written with the change by the
+      // front of house, printed and then deleted by the print hub (any staff device)
+      match /printJobs/{jobId} {
+        allow read, delete: if isStaffOf(rid);
+        allow create: if isFloor(rid) && request.resource.data.station is string
+          && request.resource.data.lines is list;
+        allow update: if false;
+      }
+
       // Payments log for the daily closing: written with each payment, never changed or deleted
       // except that the closing marks it once
       match /sales/{saleId} {

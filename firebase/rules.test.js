@@ -144,3 +144,14 @@ test('managers save several fiscal printers and ticket printers; the print hub m
 	await assertSucceeds(as('cook1').doc('restaurants/r1/orderQueue/q1').update({ printed_at: firestore.FieldValue.serverTimestamp() }));
 	await assertFails(as('cook1').doc('restaurants/r1/orderQueue/q1').update({ printed_at: null, totalPrice: 0 }));
 });
+
+test('change slips are written by the front of house and cleared by the print hub', async () => {
+	const job = { station: 'kitchen', table: 5, moved_to: null, lines: [{ name: 'Gulasch', note: null, delta: -1 }] };
+	const ref = await assertSucceeds(as('waiter1').collection('restaurants/r1/printJobs').add(job));
+	await assertFails(as('cook1').collection('restaurants/r1/printJobs').add(job));
+	await assertFails(as('waiter1').collection('restaurants/r1/printJobs').add({ table: 5 }));
+	await assertFails(as('waiter1').doc(ref.path).update({ table: 6 }));
+	await assertSucceeds(as('cook1').collection('restaurants/r1/printJobs').get());
+	await assertFails(as('admin2').collection('restaurants/r1/printJobs').get());
+	await assertSucceeds(as('cook1').doc(ref.path).delete());
+});
