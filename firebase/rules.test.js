@@ -134,3 +134,13 @@ test('closings are written once by the manager and never changed', async () => {
 	await assertFails(as('admin1').doc(ref.path).delete());
 	await assertFails(as('waiter1').doc(ref.path).get());
 });
+
+test('managers save several fiscal printers and ticket printers; the print hub marks tickets printed', async () => {
+	await assertSucceeds(as('admin1').doc('restaurants/r1').update({
+		fiscal_printers: [{ id: 'a', name: 'Cassa 1', ip: '192.168.1.50' }],
+		station_printers: { kitchen: '192.168.1.60' },
+	}));
+	await assertFails(as('waiter1').doc('restaurants/r1').update({ station_printers: {} }));
+	await assertSucceeds(as('cook1').doc('restaurants/r1/orderQueue/q1').update({ printed_at: firestore.FieldValue.serverTimestamp() }));
+	await assertFails(as('cook1').doc('restaurants/r1/orderQueue/q1').update({ printed_at: null, totalPrice: 0 }));
+});

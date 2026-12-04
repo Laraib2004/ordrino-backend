@@ -59,7 +59,8 @@ service cloud.firestore {
         'name', 'address', 'postal_code', 'city', 'province', 'country', 'vat_number', 'recipient_code',
         'default_vat_rate', 'lastMenuUpdate',
         'receipt_mode', 'card_mode', 'epson_printer_ip', 'epson_departments', 'quick_notes',
-        'nexi_terminal_ip', 'nexi_terminal_port', 'nexi_terminal_id'
+        'nexi_terminal_ip', 'nexi_terminal_port', 'nexi_terminal_id',
+        'fiscal_printers', 'station_printers'
       ]);
       allow create, delete: if false;
 
@@ -86,7 +87,8 @@ service cloud.firestore {
       match /orderQueue/{ticketId} {
         allow read: if isStaffOf(rid);
         allow create: if isFloor(rid);
-        allow update: if isFloor(rid) || (isPreparer(rid) && changesOnly(['status']));
+        // Preparers move tickets along; the print hub (any staff device) marks them printed
+        allow update: if isFloor(rid) || (isPreparer(rid) && changesOnly(['status', 'printed_at']));
         // Preparers clear served tickets at the end of the day
         allow delete: if isFloor(rid) || (isPreparer(rid) && resource.data.status == 'Served');
       }
