@@ -72,6 +72,11 @@ test('only admins edit the menu, tables and restaurant details', async () => {
 	await assertSucceeds(as('admin1').doc('restaurants/r1').update({ quick_notes: firestore.FieldValue.delete() }));
 	await assertFails(as('waiter1').doc('restaurants/r1').update({ quick_notes: ['Free beer'] }));
 	await assertFails(as('admin2').doc('restaurants/r1').update({ quick_notes: ['Hot'] }));
+	// The Nexi terminal on the restaurant's network
+	await assertSucceeds(as('admin1').doc('restaurants/r1').update({
+		card_mode: 'nexi_ecr', nexi_terminal_ip: '192.168.1.60', nexi_terminal_port: '9999', nexi_terminal_id: '',
+	}));
+	await assertFails(as('waiter1').doc('restaurants/r1').update({ nexi_terminal_ip: '10.0.0.66' }));
 	// The backend URL receives login tokens: not even an admin may redirect it
 	await assertFails(as('admin1').doc('restaurants/r1').update({ api_domain: 'https://evil.example' }));
 });
