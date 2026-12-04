@@ -113,6 +113,13 @@ function paymentRoutes({ restaurants, stripe, acube, operations, publicBaseUrlOf
 			console.warn(`Amount mismatch on ${paymentIntentId}: captured ${intent.amount_received}, items+tip ${itemsCents + tipCents}`);
 		}
 
+		// The restaurant's own Epson fiscal printer issues the receipt: the app prints it after this
+		if (restaurant.settings.receipt_mode === 'epson') {
+			const result = { success: true, stripe_status: intent.status, receipt_on_printer: true };
+			if (opId) await operations.finish(opId, result);
+			return res.json(result);
+		}
+
 		let invoicePdf;
 		try {
 			await applyMenuVat(restaurant, items);

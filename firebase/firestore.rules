@@ -90,6 +90,28 @@ service cloud.firestore {
         // Preparers clear served tickets at the end of the day
         allow delete: if isFloor(rid) || (isPreparer(rid) && resource.data.status == 'Served');
       }
+
+      // Payments log for the daily closing: written with each payment, never changed or deleted
+      // except that the closing marks it once
+      match /sales/{saleId} {
+        // Waiters look up their own entry by id (did a lost save go through?); only managers list
+        allow get: if isFloor(rid);
+        allow list: if isAdmin(rid);
+        allow create: if isFloor(rid)
+          && request.resource.data.closure_id == null
+          && request.resource.data.total_cents is int;
+        allow update: if isAdmin(rid)
+          && resource.data.closure_id == null
+          && changesOnly(['closure_id'])
+          && request.resource.data.closure_id is string;
+        allow delete: if false;
+      }
+
+      // Daily closings (Z reports): the record of each closed day
+      match /closures/{closureId} {
+        allow read, create: if isAdmin(rid);
+        allow update, delete: if false;
+      }
     }
   }
 }

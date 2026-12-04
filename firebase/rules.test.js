@@ -103,3 +103,34 @@ test('app update info is readable but not writable', async () => {
 	await assertSucceeds(as('cook1').doc('config/app_update').get());
 	await assertFails(as('admin1').doc('config/app_update').set({ apk_url: 'https://evil.example/app.apk' }));
 });
+
+test('every payment is logged, and only the closing marks it, once', async () => {
+	const sale = { total_cents: 1950, tip_cents: 0, method: 'cash', closure_id: null };
+	const ref = await assertSucceeds(as('waiter1').collection('restaurants/r1/sales').add(sale));
+	await assertFails(as('cook1').collection('restaurants/r1/sales').add(sale));
+	await assertFails(as('waiter1').collection('restaurants/r1/sales').add({ ...sale, closure_id: 'c0' }));
+	await assertFails(as('waiter1').collection('restaurants/r1/sales').add({ ...sale, total_cents: '19.50' }));
+	// A waiter can check one entry by its id (after a lost answer), but not list the money
+	await assertSucceeds(as('waiter1').doc(ref.path).get());
+	await assertSucceeds(as('waiter1').doc('restaurants/r1/sales/not-saved-yet').get());
+	await assertFails(as('waiter1').collection('restaurants/r1/sales').get());
+	await assertFails(as('cook1').doc(ref.path).get());
+	// Only the manager lists them and closes the day
+	await assertSucceeds(as('admin1').collection('restaurants/r1/sales').get());
+	await assertFails(as('waiter1').doc(ref.path).update({ closure_id: 'c1' }));
+	await assertFails(as('admin1').doc(ref.path).update({ total_cents: 0 }));
+	await assertSucceeds(as('admin1').doc(ref.path).update({ closure_id: 'c1' }));
+	await assertFails(as('admin1').doc(ref.path).update({ closure_id: 'c2' })); // already closed
+	await assertFails(as('admin1').doc(ref.path).delete());
+	await assertFails(as('admin2').collection('restaurants/r1/sales').get());
+});
+
+test('closings are written once by the manager and never changed', async () => {
+	const closing = { z_number: '12', total_cents: 1950 };
+	await assertFails(as('waiter1').collection('restaurants/r1/closures').add(closing));
+	const ref = await assertSucceeds(as('admin1').collection('restaurants/r1/closures').add(closing));
+	await assertSucceeds(as('admin1').doc(ref.path).get());
+	await assertFails(as('admin1').doc(ref.path).update({ total_cents: 0 }));
+	await assertFails(as('admin1').doc(ref.path).delete());
+	await assertFails(as('waiter1').doc(ref.path).get());
+});

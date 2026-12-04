@@ -145,6 +145,17 @@ test('capture answers 200 when the card is charged even if the receipt fails', a
 	assert.match(res.json.fiscal_error, /A-Cube/);
 });
 
+test('a restaurant with its own Epson printer gets no A-Cube receipt for a card payment', async () => {
+	const { app, http } = setup({ restaurant: { receipt_mode: 'epson' } });
+	const res = await call(app, 'POST', '/capture_payment_intent', {
+		token: 'token-waiter1', body: { payment_intent_id: 'pi_1', items },
+	});
+	assert.equal(res.status, 200);
+	assert.equal(res.json.success, true);
+	assert.equal(res.json.receipt_on_printer, true);
+	assert.ok(!http.calls.some(c => c.url === 'https://acube.test/receipts'));
+});
+
 test('a receipt of another restaurant cannot be voided', async () => {
 	const { app, http } = setup();
 	const res = await call(app, 'POST', '/void_receipt', { token: 'token-waiter1', body: { receipt_uuid: RECEIPT } });
