@@ -41,7 +41,10 @@ function createApp({ config, db, auth, admin, services = {} }) {
 
 	const publicBaseUrlOf = (req) => config.publicBaseUrl || `${req.protocol}://${req.get('host')}`;
 
-	app.get('/health', (req, res) => res.json({ ok: true }));
+	app.get('/health', (req, res) => {
+		console.log('checking health - OK - ignore');
+		res.json({ ok: true });
+	});
 	app.use(receiptRoutes({ restaurants, acube, requireStaff, requireRole, publicLimiter }));
 	app.use(apiLimiter, productRoutes({ restaurants, stripe, requireStaff, requireRole }));
 	app.use(apiLimiter, staffRoutes({ db, auth, requireStaff, requireRole, onStaffRemoved: authMiddleware.forget }));
